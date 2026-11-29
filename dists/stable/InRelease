@@ -6,35 +6,35 @@ Label: onvif-recorder
 Suite: stable
 Codename: stable
 Version: 1.0
-Date: Tue, 24 Nov 2026 09:11:02 UTC
+Date: Sun, 29 Nov 2026 19:32:46 UTC
 Architectures: arm64
 Components: main
 Description: onvif-recorder stable channel
 MD5Sum:
- 7fb7c303f80e809e3104110ca72637fe 986 main/binary-arm64/Packages
- 8605ac5d2ca535ad696c7336e0e909ce 625 main/binary-arm64/Packages.gz
+ 11201c7de02fb81681b8177b622ea4c3 986 main/binary-arm64/Packages
+ 8364beea7f4996f2d0a5eeafb8bf6b55 622 main/binary-arm64/Packages.gz
  5b0d463a62135a82f3c045bd284dabda 153 main/binary-arm64/Release
 SHA1:
- d5986ef4c01bbb16eb5656005f42b1cfb2dc92fa 986 main/binary-arm64/Packages
- 66b041372b39bfdad7e449dfe5b892cc848ca43d 625 main/binary-arm64/Packages.gz
+ 0112923e8b5c9dbba0ab0593aed777bb80a839ce 986 main/binary-arm64/Packages
+ 7120ce809260dc1ce9056b2fb46773dbff23396b 622 main/binary-arm64/Packages.gz
  602e4d1942e7372479e6bc986b3c24ce07bd25a5 153 main/binary-arm64/Release
 SHA256:
- a596a907258aba5b90eac4d95f3f62fd5c4c1c77e981b4244e27da2c26ec59c2 986 main/binary-arm64/Packages
- a0a855b554fa8b04756d61db72e657196cb9376f81eaf20534c9f791516e5a80 625 main/binary-arm64/Packages.gz
+ 705704801bb44e9c3150c28f26cb20cfa416544b4157928220022243a4476ca2 986 main/binary-arm64/Packages
+ 00e2865c7a5594fe1ceeae5e5a47e4879ded6b898b6188e5e578f3268c1fce2b 622 main/binary-arm64/Packages.gz
  b44ba30daf8e3d33127ee15a9ce8185a34461185153db4211fd70824bee58d19 153 main/binary-arm64/Release
 -----BEGIN PGP SIGNATURE-----
 
-iQIzBAEBCgAdFiEEppQhR+JB3iqGS85rXQujy8Eq0qIFAmsFVKYACgkQXQujy8Eq
-0qKumg//QB+s8vbVksD3+u83EklcNz1GURtskyKf4Wfd7J29IYG34O4pD/G/zVsG
-OGEaSeTvEcHz1pRgiuLllRSk62iDM7mvsHHGnDRHsz9u73xcdaGtmuWCxwOPkrvi
-cVyWShKBqDV99IBK9GaO6MSFu+0IraQlTGHtZK9RMg1xolhgnP6iueRUZlof9UhK
-YnNTSes30CRT605bc/x8zzSmt3vlmWh8Cjj3iHJuTmiCIy2Hn0ayuIiKLU+jhiOA
-9TYSvxQ1Evdnlxm+kBbSTTJEY7JN5bwM87kCx94iin2KvygDo0IQ/mb6wUDdTHxt
-2vtb5HQs9jMH5P2mARsqnjQsuCNgHUQr5/k7AVHZcpxfiugnZ/kdRQLc7I2eIJ62
-fiQFo9eAHeyOYwJqE+0MfHSR+Nqbe8sLpS19beGnvtwlvdd2v70fLK99FdwDoMkE
-U7uMuOu+Oiv4zcQUSshx8ntLbm1lFtwnk3q0Rxjdsb1ewkFBE0wZldA9EVtGPkmc
-4VcKYw4dxzLAVADEbsYZI1xrLYLzxLbNeME/Oj7VCev7EYGRwQUcPUhwH2QyRo+w
-NmIJALW1MhOBPMhZbykvU3IXZblskkT652ma+/S9WX3Pox7aXIy7gW/SZLkhrLpM
-76FsEmuz+7myZJuukizK9ZebyMme2T7EdwAjICCLLlIXXxgjKvo=
-=bM+a
+iQIzBAEBCgAdFiEEppQhR+JB3iqGS85rXQujy8Eq0qIFAmsMfd4ACgkQXQujy8Eq
+0qKHbhAAgjCZ0qa4UvZwettHZBiy9YZwbr5Rk8HzRZhLHZZ+MZcZdK1OkVA7Noey
+J/RTFCJfvcM3lom/kw2vo/UwWGJZ+Dwl1d5rd2UBj2tezh2kmLTkx3azAZ4eHyzW
+6LG5QMsbBgT4fMMtGE1BXlK/6pXh7BsCGOt9kbQtuqe1efr2huPAj6tfYHBfOcQ1
+NkmVd2PprvIcASuwZJZ+dztQutSF2iQkC8ZRyJDSYuXX2YyDPU0KEDUwKilgCTHM
+FjHCNvJeWqcxaG65curl83tuRrAxq0C7TwmKZv5Q4whFkDoRYa4yXDOv9yMmTH/I
+bJ3VGA6aKrB0Oryyg6JoB946F5ElXWrbxc4nrabMgacpVFlhD2aCHBE1S987beYR
+zmLt/uiFFIZ4URfNMeeJ6G0J/57wJBLmdjBOvB41bl5EEMdzHhSDNuIiJQ+sdMPX
+xIPWdjY6x94jvGbq0SvFrYSXB3Q+/xF9zWrec04Tj05DKasbUIAPvSUH0cAtdM6Y
+vEhDP49fvdhrth/scN26I6NsV3mLQ5TKNhPgknAK5uAkfDYQKixLDM/30t/eTR8u
+dTLA6FzmPaRvrnPB1H+32oH3G+ESvbEFAnubTfNebZXl09QCtN4Z+hdz+ulTjPOM
+Lc6W+ZPhGH7+FYx6c8sjupi10dnR7HJgLzV1SkQdPH9ZXr9ivYg=
+=LhhW
 -----END PGP SIGNATURE-----

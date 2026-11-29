@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generated_at": "2026-11-29T19:26:25Z",
+  "generated_at": "2026-11-29T19:32:47Z",
   "default": "early-access",
   "channels": [
     {
@@ -26,8 +26,8 @@
       "aliases": [],
       "label": "Stable",
       "description": "Releases promoted from Release Candidate after wider testing.",
-      "version": "1.6.44",
-      "updated_at": "2026-11-24T09:11:02Z"
+      "version": "1.6.46",
+      "updated_at": "2026-11-29T19:32:46Z"
     }
   ],
   "installer": {
