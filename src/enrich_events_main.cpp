@@ -25,6 +25,7 @@
 
 #include <libpq-fe.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdint>
@@ -255,6 +256,7 @@ int main(int argc, char** argv) {
 
   int events_updated  = 0;
   int objects_created = 0;
+  int plate_skipped   = 0;
   for (const auto& er : events_rows) {
     onvif::enricher::EventInput ev;
     ev.event_id           = er.values[0];
@@ -271,6 +273,15 @@ int main(int argc, char** argv) {
 
     const std::string det_type = ev.smart_detect_types.empty() ? std::string("unknown")
                                                                 : ev.smart_detect_types.front();
+
+    // Licence-plate events carry the plate text, country and reader
+    // confidence in their existing metadata; this tool cannot rebuild those
+    // fields, so leave the event and its objects untouched.
+    if (std::find(ev.smart_detect_types.begin(), ev.smart_detect_types.end(),
+                  "licensePlate") != ev.smart_detect_types.end()) {
+      ++plate_skipped;
+      continue;
+    }
 
     // UPDATE events.metadata + thumbnailFullfovId.
     std::string md = onvif::enricher::BuildEnrichedMetadata(ev);
@@ -335,8 +346,8 @@ int main(int argc, char** argv) {
   PQfinish(conn);
 
   std::printf("%s: %d events updated, %d smartDetectObjects+Areas rows "
-              "attempted (ON CONFLICT DO NOTHING)\n",
+              "attempted (ON CONFLICT DO NOTHING), %d plate events skipped\n",
               absl::GetFlag(FLAGS_dry_run) ? "dry-run (rolled back)" : "applied",
-              events_updated, objects_created);
+              events_updated, objects_created, plate_skipped);
   return ok ? 0 : 1;
 }

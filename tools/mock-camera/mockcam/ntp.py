@@ -37,20 +37,32 @@ def decode_timestamp(raw: bytes) -> float:
 
 
 def parse_server(server: str) -> Tuple[str, int]:
-    """'host' or 'host:port' -> (host, port).  Raises ValueError on bad input."""
+    """'host' or 'host:port' -> (host, port).  Brackets group IPv6 hosts."""
     s = server.strip()
     if not s:
         raise ValueError("empty NTP server")
     if any(c.isspace() for c in s):
         raise ValueError(f"bad NTP server {server!r}; use host or host:port")
     host, port = s, DEFAULT_PORT
-    if ":" in s:
-        host, _, p = s.rpartition(":")
+    if s.startswith("["):
+        end = s.find("]")
+        if end < 0:
+            raise ValueError(f"bad NTP server {server!r}; missing ']'")
+        host = s[1:end]
+        rest = s[end + 1:]
+        if rest:
+            if not rest.startswith(":") or not rest[1:].isdigit():
+                raise ValueError(f"bad NTP server {server!r}; use host or host:port")
+            port = int(rest[1:])
+    elif s.count(":") == 1:
+        host, _, p = s.partition(":")
         if not host or not p.isdigit():
             raise ValueError(f"bad NTP server {server!r}; use host or host:port")
         port = int(p)
-        if not 1 <= port <= 65535:
-            raise ValueError(f"bad NTP port in {server!r}")
+    if not host:
+        raise ValueError("empty NTP host")
+    if not 1 <= port <= 65535:
+        raise ValueError(f"bad NTP port in {server!r}")
     return host, port
 
 
@@ -61,13 +73,17 @@ def query(server: str, timeout_s: float = 2.0) -> Dict[str, Any]:
     request = bytearray(PACKET_SIZE)
     request[0] = (4 << 3) | 3          # LI=0, VN=4, Mode=3 (client)
     t1 = time.time()
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    request[40:48] = encode_timestamp(t1)   # transmit timestamp, echoed back
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    with socket.socket(family, socket.SOCK_DGRAM) as sock:
         sock.settimeout(timeout_s)
         sock.sendto(bytes(request), (host, port))
         data, _ = sock.recvfrom(1024)
     t4 = time.time()
     if len(data) < PACKET_SIZE:
         raise OSError(f"short NTP reply from {server} ({len(data)} bytes)")
+    if data[24:32] != request[40:48]:
+        raise OSError(f"NTP reply from {server} does not echo our transmit timestamp")
     version = (data[0] >> 3) & 0x07
     mode = data[0] & 0x07
     stratum = data[1]

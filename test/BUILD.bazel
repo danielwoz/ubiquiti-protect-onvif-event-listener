@@ -281,6 +281,20 @@ cc_test(
     ],
 )
 
+cc_test(
+    name = "test_snapshot_tls",
+    srcs = ["test_snapshot_tls.cpp"],
+    data = [
+        "testdata/test_snapshot_cert.pem",
+        "testdata/test_snapshot_key.pem",
+    ],
+    linkstatic = True,
+    deps = [
+        "//:detection_recorder",
+        "@com_google_absl//absl/status:status",
+    ] + _SSL,
+)
+
 cc_library(
     name = "protect_ui_patch_internal",
     textual_hdrs = [

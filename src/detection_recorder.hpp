@@ -811,4 +811,14 @@ bool update_event_plate(PGconn* conn,
 
 }  // namespace detection_recorder_internal
 
+/// Test seam: fetch a camera snapshot with the recorder's HTTP options,
+/// including the per-camera TLS-verification opt-out.  Not used by the
+/// recorder itself; exposed so a local HTTPS server can exercise the
+/// option without a live camera.
+std::vector<unsigned char> FetchSnapshotForTesting(
+    const std::string& url,
+    const std::string& user,
+    const std::string& password,
+    bool insecure_tls);
+
 }  // namespace onvif

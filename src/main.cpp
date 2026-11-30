@@ -1244,8 +1244,10 @@ int main(int argc, char* argv[]) {
     for (const auto& ip : parse_csv(list)) {
       if (!ip.empty()) {
         det_rec.set_camera_snapshot_insecure_tls(ip);
-        LOG(WARNING) << "TLS certificate verification is disabled for "
-                        "snapshot fetches from " << ip;
+        // ERROR keeps this visible in the journal without --verbose:
+        // enabling the bypass should leave a durable audit trail.
+        LOG(ERROR) << "TLS certificate verification is disabled for "
+                      "snapshot fetches from " << ip;
       }
     }
   }

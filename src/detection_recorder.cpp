@@ -506,10 +506,14 @@ static int plate_confidence_from_event(const OnvifEvent& ev) {
   }
   while (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n') ++end;
   if (*end != '\0') return -1;
+  // A bare 1 (or 1.0) is treated as a fraction, i.e. 100%; a camera that
+  // reports integer percentages can send "1%" for one percent.
   const double scaled = (!percent && value <= 1.0) ? value * 100.0 : value;
+  // Clamp before lround: a camera-supplied value far outside the scale
+  // would overflow the integer conversion, whose result is unspecified.
+  if (scaled >= 100.0) return 100;
+  if (scaled <= 0.0) return 0;
   const int64_t rounded = static_cast<int64_t>(std::lround(scaled));
-  if (rounded <= 0) return 0;
-  if (rounded >= 100) return 100;
   return static_cast<int>(rounded);
 }
 
@@ -2988,6 +2992,14 @@ void DetectionRecorder::set_thumbnail_hook(const std::string& url,
   thumbnail_hook_timeout_ms_ =
       timeout_ms <= 0 ? kDefaultHookTimeoutMs
                       : std::min(std::max(timeout_ms, 1000), 30000);
+}
+
+std::vector<unsigned char> FetchSnapshotForTesting(
+    const std::string& url,
+    const std::string& user,
+    const std::string& password,
+    bool insecure_tls) {
+  return fetch_snapshot(url, user, password, insecure_tls);
 }
 
 }  // namespace onvif

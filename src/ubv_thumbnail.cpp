@@ -308,10 +308,17 @@ static void update_file_hdr_cursor(const std::string& path,
 // video while live view and detections keep working.
 //
 // Works on a descriptor opened with O_NOFOLLOW, so a symlink swapped into a
-// writable directory can't redirect the chown to another file.  The cap means
-// a 0777/1777 parent never makes thumbnails world-writable.  Best effort: if
-// any call fails, the path keeps its current owner and mode.
-static void inherit_parent_ownership(const std::string& path, bool is_dir) {
+// writable directory can't redirect the chown to another file; a file with
+// more than one hard link is left alone, since chowning it would hand its
+// other names to the video tree's owner too.  The cap means a 0777/1777
+// parent never makes thumbnails world-writable.  Best effort: if any call
+// fails, the path keeps its current owner and mode.
+static void inherit_parent_ownership(const std::string& raw_path, bool is_dir) {
+  // A trailing slash makes rfind('/') point at the path itself, so a base
+  // directory just created by set_ubv_dir() would inherit its own root-owned
+  // mode instead of its parent's.
+  std::string path = raw_path;
+  while (path.size() > 1 && path.back() == '/') path.pop_back();
   size_t slash = path.rfind('/');
   if (slash == std::string::npos || slash == 0) return;
   struct stat parent{};
@@ -329,18 +336,23 @@ static void inherit_parent_ownership(const std::string& path, bool is_dir) {
   }
   struct stat st{};
   if (fstat(fd, &st) == 0 && S_ISDIR(st.st_mode) == is_dir) {
-    // fchown before fchmod: fchown on a file clears its setuid/setgid bits.
-    if (geteuid() == 0 &&
-        (st.st_uid != parent.st_uid || st.st_gid != parent.st_gid) &&
-        fchown(fd, parent.st_uid, parent.st_gid) != 0) {
-      LOG(WARNING) << "ubv: fchown failed for " << path << ": "
-                   << std::strerror(errno);
-    }
-    const mode_t mode = is_dir ? (parent.st_mode & 02775)
-                               : (parent.st_mode & 0664);
-    if ((st.st_mode & 07777) != mode && fchmod(fd, mode) != 0) {
-      LOG(WARNING) << "ubv: fchmod failed for " << path << ": "
-                   << std::strerror(errno);
+    if (!is_dir && st.st_nlink > 1) {
+      LOG(WARNING) << "ubv: " << path << " has more than one hard link; "
+                   << "not changing its owner or mode";
+    } else {
+      // fchown before fchmod: fchown on a file clears its setuid/setgid bits.
+      if (geteuid() == 0 &&
+          (st.st_uid != parent.st_uid || st.st_gid != parent.st_gid) &&
+          fchown(fd, parent.st_uid, parent.st_gid) != 0) {
+        LOG(WARNING) << "ubv: fchown failed for " << path << ": "
+                     << std::strerror(errno);
+      }
+      const mode_t mode = is_dir ? (parent.st_mode & 02775)
+                                 : (parent.st_mode & 0664);
+      if ((st.st_mode & 07777) != mode && fchmod(fd, mode) != 0) {
+        LOG(WARNING) << "ubv: fchmod failed for " << path << ": "
+                     << std::strerror(errno);
+      }
     }
   }
   close(fd);

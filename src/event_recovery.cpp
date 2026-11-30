@@ -477,18 +477,32 @@ absl::Status EnrichRestored(PGconn* conn, EnrichOptions opts) {
           const onvif::json::Value* tv = entry.member("type");
           if (tv != nullptr && tv->type == onvif::json::Value::Type::kString)
             otype = tv->text;
-          if (otype == "licensePlate" && ein.plate.empty()) {
-            const onvif::json::Value* nv = entry.member("name");
-            if (nv != nullptr &&
-                nv->type == onvif::json::Value::Type::kString)
-              ein.plate = nv->text;
+          if (otype == "licensePlate") {
+            const onvif::json::Value* av = entry.member("attributes");
+            if (av != nullptr) {
+              const onvif::json::Value* pc = av->member("plateCountry");
+              if (pc != nullptr &&
+                  pc->type == onvif::json::Value::Type::kString)
+                ein.plate_country = pc->text;
+            }
+            const onvif::json::Value* cv = entry.member("confidence");
+            if (cv != nullptr &&
+                cv->type == onvif::json::Value::Type::kNumber &&
+                cv->number >= 0 && cv->number <= 100) {
+              ein.plate_confidence = static_cast<int>(cv->number + 0.5);
+            }
             if (ein.plate.empty()) {
-              const onvif::json::Value* av = entry.member("attributes");
-              const onvif::json::Value* mn =
-                  av == nullptr ? nullptr : av->member("matchedName");
-              if (mn != nullptr &&
-                  mn->type == onvif::json::Value::Type::kString)
-                ein.plate = mn->text;
+              const onvif::json::Value* nv = entry.member("name");
+              if (nv != nullptr &&
+                  nv->type == onvif::json::Value::Type::kString)
+                ein.plate = nv->text;
+              if (ein.plate.empty()) {
+                const onvif::json::Value* mn =
+                    av == nullptr ? nullptr : av->member("matchedName");
+                if (mn != nullptr &&
+                    mn->type == onvif::json::Value::Type::kString)
+                  ein.plate = mn->text;
+              }
             }
           }
           break;
@@ -505,9 +519,12 @@ absl::Status EnrichRestored(PGconn* conn, EnrichOptions opts) {
       const std::string& oid = ein.object_ids[j];
       const std::string otype = j < ein.object_types.size()
                                     ? ein.object_types[j] : det_type;
+      const bool is_plate = otype == "licensePlate";
       const std::string attrs = enricher::BuildSmartDetectObjectAttributes(
           ein.score, otype,
-          otype == "licensePlate" ? ein.plate : std::string());
+          is_plate ? ein.plate : std::string(),
+          is_plate ? ein.plate_country : std::string(),
+          is_plate ? ein.plate_confidence : -1);
       const char* p[] = {
         oid.c_str(), ein.event_id.c_str(), ein.camera_id.c_str(),
         ein.thumbnail_id.empty() ? nullptr : ein.thumbnail_id.c_str(),

@@ -744,7 +744,7 @@ class FakeNtp:
             reply[0] = (4 << 3) | 4
             reply[1] = self.stratum
             reply[12:16] = b"LOCL"
-            reply[16:24] = data[40:48]
+            reply[24:32] = data[40:48]   # originate: echo the client's transmit
             reply[32:40] = ntp.encode_timestamp(now - 0.001)
             reply[40:48] = ntp.encode_timestamp(now)
             self.sock.sendto(bytes(reply), addr)
@@ -753,6 +753,18 @@ class FakeNtp:
         self.stop.set()
         self.sock.close()
         self.thread.join(timeout=2)
+
+
+def test_ntp_parse_server_forms():
+    assert ntp.parse_server("192.168.1.1") == ("192.168.1.1", 123)
+    assert ntp.parse_server("ntp.example") == ("ntp.example", 123)
+    assert ntp.parse_server("ntp.example:1234") == ("ntp.example", 1234)
+    assert ntp.parse_server("::1") == ("::1", 123)
+    assert ntp.parse_server("[::1]") == ("::1", 123)
+    assert ntp.parse_server("[2001:db8::1]:1234") == ("2001:db8::1", 1234)
+    for bad in ("", "host:", "host:abc", "[::1", "[::1]bad", "host:0"):
+        with pytest.raises(ValueError):
+            ntp.parse_server(bad)
 
 
 def test_ntp_query_measures_offset():

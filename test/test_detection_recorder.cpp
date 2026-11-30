@@ -3912,6 +3912,11 @@ static void test_plate_country_confidence_normalisation() {
   CHECK(invalid.find("\"plateCountry\":\"nz\"") != std::string::npos,
         "plate_normalise: the country is trimmed and kept, got " + invalid);
 
+  record("192.168.1.253", "1e300", "");
+  const std::string huge = attributes_for(bptr->events[3].id);
+  CHECK(huge.find("\"confidence\":100") != std::string::npos,
+        "plate_normalise: an out-of-range value clamps to 100, got " + huge);
+
   onvif::protect_version::ResetForTesting();
 }
 

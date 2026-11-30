@@ -184,6 +184,74 @@ static bool check_short_existing_file(const ubv::Frame& frame) {
   return ok;
 }
 
+// A base directory passed with a trailing slash must still inherit its real
+// parent's mode, not its own just-created 0755.
+static bool check_trailing_slash_parent() {
+  const char* tmpdir = std::getenv("TEST_TMPDIR");
+  std::string tmpl = std::string(tmpdir && *tmpdir ? tmpdir : "/tmp") +
+                     "/ubv_slash_test_XXXXXX";
+  std::vector<char> buf(tmpl.begin(), tmpl.end());
+  buf.push_back('\0');
+  if (!mkdtemp(buf.data())) {
+    std::cerr << "  mkdtemp failed\n";
+    return false;
+  }
+  const std::string base = buf.data();
+  chmod(base.c_str(), 0770);
+  const std::string dir = base + "/newday/";
+  bool ok = mkdir(dir.c_str(), 0755) == 0;
+  if (ok) ubv::match_parent_ownership(dir, /*is_dir=*/true);
+  struct stat st{};
+  if (!ok || stat((base + "/newday").c_str(), &st) != 0 ||
+      (st.st_mode & 0777) != 0770) {
+    std::cerr << "  trailing-slash base did not inherit its parent's mode\n";
+    ok = false;
+  }
+  rmdir((base + "/newday").c_str());
+  rmdir(base.c_str());
+  return ok;
+}
+
+// A file with more than one hard link must not be chowned or chmodded:
+// one of its other names could otherwise be handed to the video tree's
+// owner.
+static bool check_hard_link_skipped() {
+  const char* tmpdir = std::getenv("TEST_TMPDIR");
+  std::string tmpl = std::string(tmpdir && *tmpdir ? tmpdir : "/tmp") +
+                     "/ubv_hardlink_test_XXXXXX";
+  std::vector<char> buf(tmpl.begin(), tmpl.end());
+  buf.push_back('\0');
+  if (!mkdtemp(buf.data())) {
+    std::cerr << "  mkdtemp failed\n";
+    return false;
+  }
+  const std::string base = buf.data();
+  chmod(base.c_str(), 0770);
+  const std::string target = base + "/target";
+  const std::string linked = base + "/linked";
+  bool ok = true;
+  {
+    std::ofstream f(target, std::ios::binary | std::ios::trunc);
+    f.write("x", 1);
+  }
+  chmod(target.c_str(), 0600);
+  if (link(target.c_str(), linked.c_str()) != 0) {
+    std::cerr << "  link failed\n";
+    ok = false;
+  }
+  if (ok) ubv::match_parent_ownership(linked, /*is_dir=*/false);
+  struct stat st{};
+  if (!ok || stat(linked.c_str(), &st) != 0 ||
+      (st.st_mode & 0777) != 0600) {
+    std::cerr << "  hard-linked file should keep its mode\n";
+    ok = false;
+  }
+  unlink(linked.c_str());
+  unlink(target.c_str());
+  rmdir(base.c_str());
+  return ok;
+}
+
 // As root, date directories an older version created as root:root 0755
 // must be repaired to match their parent, including today's local-date
 // folder; this exercises the repair pass that runs from protect_path().
@@ -371,6 +439,10 @@ static int run_self_contained() {
   if (!input_frames.empty() && !check_protect_path_permissions(input_frames[0]))
     all_ok = false;
   if (!input_frames.empty() && !check_short_existing_file(input_frames[0]))
+    all_ok = false;
+  if (!check_trailing_slash_parent())
+    all_ok = false;
+  if (!check_hard_link_skipped())
     all_ok = false;
   if (!input_frames.empty() && !check_root_owned_day_repair(input_frames[0]))
     all_ok = false;
