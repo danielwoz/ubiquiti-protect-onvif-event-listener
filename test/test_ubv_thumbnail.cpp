@@ -26,9 +26,13 @@
  *   Decodes an existing UBV file and runs the same verification steps.
  */
 
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <iostream>
 #include <string>
@@ -71,6 +75,181 @@ static bool check_markers(const std::vector<ubv::Frame>& frames) {
 
 // -- Self-contained round-trip test ──────────────────────────────────────────
 // Finds the snapshot JPEGs relative to the binary (Bazel runfiles).
+// New date directories and thumbnail files must match Protect's video tree:
+// the parent's group and (capped) permission bits, so Protect's recorder (msr,
+// user ms) can still create recording files in a day directory the recorder
+// (root) created first.  Before the fix they were 0755 / 0644 regardless of the
+// parent, and root:root when run as root, so msr failed with EACCES.  The
+// chown itself only happens as root and isn't exercised here.
+static bool check_date_tree_modes(const ubv::Frame& frame, mode_t base_mode,
+                                  mode_t want_dir, mode_t want_file) {
+  const char* tmpdir = std::getenv("TEST_TMPDIR");  // set by bazel test
+  std::string tmpl = std::string(tmpdir && *tmpdir ? tmpdir : "/tmp") +
+                     "/ubv_perm_test_XXXXXX";
+  std::vector<char> buf(tmpl.begin(), tmpl.end());
+  buf.push_back('\0');
+  if (!mkdtemp(buf.data())) {
+    std::cerr << "  mkdtemp failed\n";
+    return false;
+  }
+  const std::string base = buf.data();
+  chmod(base.c_str(), base_mode);
+  struct stat base_st{};
+  stat(base.c_str(), &base_st);
+
+  // Build the timestamp from a local calendar date, so the expected
+  // folder is 2026/11/24 everywhere: protect_path() uses local time, the
+  // same as Protect's recorder.
+  std::tm local{};
+  local.tm_year  = 2026 - 1900;
+  local.tm_mon   = 10;  // November
+  local.tm_mday  = 24;
+  local.tm_hour  = 0;
+  local.tm_min   = 30;
+  local.tm_isdst = -1;
+  const uint64_t ts =
+      static_cast<uint64_t>(std::mktime(&local)) * 1000ULL + 1ULL;
+  const std::string path = ubv::protect_path(base, "AABBCCDDEEFF", ts);
+  bool ok = ubv::append(path, {ts, frame.jpeg}).ok();
+  if (!ok) std::cerr << "  append failed: " << path << '\n';
+
+  const std::string day = path.substr(0, path.rfind('/'));
+  const std::vector<std::pair<std::string, mode_t>> want_modes = {
+      {base + "/2026", want_dir}, {base + "/2026/11", want_dir},
+      {base + "/2026/11/24", want_dir}, {path, want_file}};
+  for (const auto& [p, want] : want_modes) {
+    struct stat st{};
+    if (stat(p.c_str(), &st) != 0) {
+      std::cerr << "  missing: " << p << '\n';
+      ok = false;
+      continue;
+    }
+    const mode_t got = st.st_mode & 0777;
+    if (got != want || st.st_gid != base_st.st_gid) {
+      std::cerr << "  " << p << ": mode " << std::oct << got << " want " << want
+                << std::dec << ", gid " << st.st_gid << " want " << base_st.st_gid
+                << '\n';
+      ok = false;
+    }
+  }
+  unlink(path.c_str());
+  rmdir(day.c_str());
+  rmdir((base + "/2026/11").c_str());
+  rmdir((base + "/2026").c_str());
+  chmod(base.c_str(), 0700);
+  rmdir(base.c_str());
+  return ok;
+}
+
+static bool check_protect_path_permissions(const ubv::Frame& frame) {
+  std::cout << "\n--- protect_path()/append() permissions ---\n";
+  // Protect's tree (ms:unifi-streaming 0770): group-writable, like msr's own.
+  bool ok = check_date_tree_modes(frame, 0770, 0770, 0660);
+  if (ok) std::cout << "  0770 parent -> folders 0770, files 0660: OK\n";
+  // A world-writable parent must not make thumbnails world-writable.
+  const bool capped = check_date_tree_modes(frame, 0777, 0775, 0664);
+  if (capped) std::cout << "  0777 parent -> folders 0775, files 0664 (capped): OK\n";
+  return ok && capped;
+}
+
+// A file shorter than a UBV header record (truncated, or not a UBV at
+// all) must be rewritten instead of appended to; the old cursor
+// calculation underflowed on these files.
+static bool check_short_existing_file(const ubv::Frame& frame) {
+  const char* tmpdir = std::getenv("TEST_TMPDIR");
+  std::string tmpl = std::string(tmpdir && *tmpdir ? tmpdir : "/tmp") +
+                     "/ubv_short_test_XXXXXX";
+  std::vector<char> buf(tmpl.begin(), tmpl.end());
+  buf.push_back('\0');
+  if (!mkdtemp(buf.data())) {
+    std::cerr << "  mkdtemp failed\n";
+    return false;
+  }
+  const std::string base = buf.data();
+  const std::string path = base + "/short.ubv";
+  {
+    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    f.write("1234567", 7);
+  }
+  bool ok = ubv::append(path, {1000, frame.jpeg}).ok();
+  auto first = ubv::decode(path);
+  ok = ok && first.ok() && first->size() == 1 &&
+       (*first)[0].timestamp_ms == 1000 && (*first)[0].jpeg == frame.jpeg;
+  ok = ok && ubv::append(path, {2000, frame.jpeg}).ok();
+  auto second = ubv::decode(path);
+  ok = ok && second.ok() && second->size() == 2;
+  if (!ok) std::cerr << "  short existing file append test failed\n";
+  unlink(path.c_str());
+  rmdir(base.c_str());
+  return ok;
+}
+
+// As root, date directories an older version created as root:root 0755
+// must be repaired to match their parent, including today's local-date
+// folder; this exercises the repair pass that runs from protect_path().
+static bool check_root_owned_day_repair(const ubv::Frame& frame) {
+  if (geteuid() != 0) {
+    std::cout << "  root-owned dir repair: skipped (not root)\n";
+    return true;
+  }
+  const char* tmpdir = std::getenv("TEST_TMPDIR");
+  std::string tmpl = std::string(tmpdir && *tmpdir ? tmpdir : "/tmp") +
+                     "/ubv_repair_test_XXXXXX";
+  std::vector<char> buf(tmpl.begin(), tmpl.end());
+  buf.push_back('\0');
+  if (!mkdtemp(buf.data())) {
+    std::cerr << "  mkdtemp failed\n";
+    return false;
+  }
+  const std::string base = buf.data();
+  chmod(base.c_str(), 0770);
+  struct stat base_st{};
+  stat(base.c_str(), &base_st);
+  if (chown(base.c_str(), 12345, base_st.st_gid) != 0) {
+    std::cerr << "  chown failed\n";
+    rmdir(base.c_str());
+    return false;
+  }
+  mkdir((base + "/2026").c_str(), 0755);
+  mkdir((base + "/2026/11").c_str(), 0755);
+  mkdir((base + "/2026/11/24").c_str(), 0755);
+
+  std::tm local{};
+  local.tm_year  = 2026 - 1900;
+  local.tm_mon   = 10;
+  local.tm_mday  = 24;
+  local.tm_hour  = 0;
+  local.tm_min   = 30;
+  local.tm_isdst = -1;
+  const uint64_t ts =
+      static_cast<uint64_t>(std::mktime(&local)) * 1000ULL + 1ULL;
+  const std::string path = ubv::protect_path(base, "AABBCCDDEEFF", ts);
+
+  bool ok = true;
+  for (const std::string& d : {base + "/2026", base + "/2026/11",
+                               base + "/2026/11/24"}) {
+    struct stat st{};
+    if (stat(d.c_str(), &st) != 0 || st.st_uid != 12345 ||
+        st.st_gid != base_st.st_gid || (st.st_mode & 0777) != 0770) {
+      std::cerr << "  repair did not fix " << d << '\n';
+      ok = false;
+    }
+  }
+  ok = ok && ubv::append(path, {ts, frame.jpeg}).ok();
+  struct stat file_st{};
+  if (stat(path.c_str(), &file_st) != 0 || file_st.st_uid != 12345 ||
+      file_st.st_gid != base_st.st_gid || (file_st.st_mode & 0777) != 0660) {
+    std::cerr << "  repair did not fix the thumbnail file\n";
+    ok = false;
+  }
+  unlink(path.c_str());
+  rmdir((base + "/2026/11/24").c_str());
+  rmdir((base + "/2026/11").c_str());
+  rmdir((base + "/2026").c_str());
+  rmdir(base.c_str());
+  return ok;
+}
+
 static int run_self_contained() {
   // Locate snapshot files in the Bazel runfiles tree.
   const char* srcdir = std::getenv("TEST_SRCDIR");
@@ -188,6 +367,13 @@ static int run_self_contained() {
       }
     }
   }
+
+  if (!input_frames.empty() && !check_protect_path_permissions(input_frames[0]))
+    all_ok = false;
+  if (!input_frames.empty() && !check_short_existing_file(input_frames[0]))
+    all_ok = false;
+  if (!input_frames.empty() && !check_root_owned_day_repair(input_frames[0]))
+    all_ok = false;
 
   std::cout << "\n=== Result ===\n";
   if (all_ok) {

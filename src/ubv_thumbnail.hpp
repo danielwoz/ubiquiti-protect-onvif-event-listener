@@ -89,4 +89,8 @@ std::string protect_path(const std::string& base_dir,
                          const std::string& mac,
                          uint64_t timestamp_ms);
 
+/// Make @p path (just created, or created as root by an older version)
+/// match its parent directory's owner and capped permission bits.
+void match_parent_ownership(const std::string& path, bool is_dir);
+
 }  // namespace ubv

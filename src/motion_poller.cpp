@@ -1520,9 +1520,10 @@ void MotionPoller::poll_loop() {
         if (!impl_->ubv_dir.empty() && !cam_mac.empty()) {
           {
             const std::string& mac = cam_mac;
+            // The day is the local date, matching Protect's recorder.
             std::time_t tsec = static_cast<std::time_t>(start_ms / 1000);
             std::tm ttm{};
-            gmtime_r(&tsec, &ttm);
+            localtime_r(&tsec, &ttm);
             char dbuf[16];
             std::strftime(dbuf, sizeof(dbuf), "%Y/%m/%d", &ttm);
             std::string dstr(dbuf);
