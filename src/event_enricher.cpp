@@ -135,7 +135,13 @@ std::string FullGridAreaIndexesSqlArray() {
 
 std::string BuildSmartDetectObjectAttributes(int confidence,
                                               std::string_view det_type,
-                                              std::string_view plate) {
+                                              std::string_view plate,
+                                              std::string_view plate_country,
+                                              int plate_confidence) {
+  const int object_confidence =
+      (det_type == "licensePlate" && plate_confidence >= 0)
+          ? plate_confidence
+          : confidence;
   // Matches the 22-field shape Protect 7.1.47 writes for a native person event
   // on a G4 Doorbell.  Most fields are null placeholders; we populate the ones
   // we can synthesise.
@@ -147,8 +153,9 @@ std::string BuildSmartDetectObjectAttributes(int confidence,
   // Only an object read by the camera's own plate reader carries this.
   if (!plate.empty()) j.key("capturedByAiKey").val_bool(true);
   j.key("color").val_null();
-  // TODO: per-object confidence.  Using event.score as approximation.
-  j.key("confidence").val_int(confidence);
+  // TODO: per-object confidence for non-plate objects.  The event score
+  // stands in; a licensePlate object uses the reader's value when given.
+  j.key("confidence").val_int(object_confidence);
   j.key("faceEmbed").val_null();
   j.key("faceLandmarks").val_null();
   j.key("faceMask").val_null();
@@ -160,6 +167,7 @@ std::string BuildSmartDetectObjectAttributes(int confidence,
     j.key("matchedName").val_null();
   } else {
     j.key("matchedName").val_str(plate);
+    if (!plate_country.empty()) j.key("plateCountry").val_str(plate_country);
   }
   j.key("namesTopK").val_null();
   j.key("objectType").val_str(det_type);
@@ -228,13 +236,20 @@ std::string BuildEnrichedMetadata(const EventInput& ev) {
     Bbox bb = PlaceholderBbox(ev.image_width, ev.image_height, otype);
     int w = bb.x2 - bb.x1;
     int h = bb.y2 - bb.y1;
+    const int thumbnail_confidence =
+        (otype == "licensePlate" && ev.plate_confidence >= 0)
+            ? ev.plate_confidence
+            : ev.score;
     j.sep().object_open();
       j.key("attributes").object_open();
         if (otype == "licensePlate" && !ev.plate.empty())
           j.key("capturedByAiKey").val_bool(true);
         j.key("objectType").val_str(otype);
-        if (otype == "licensePlate" && !ev.plate.empty())
+        if (otype == "licensePlate" && !ev.plate.empty()) {
           j.key("matchedName").val_str(ev.plate);
+          if (!ev.plate_country.empty())
+            j.key("plateCountry").val_str(ev.plate_country);
+        }
         // TODO: real tracker id from the camera's analytics stream.
         j.key("trackerId").val_int(1);
         // TODO: real zones array from smartDetectZones intersection.
@@ -243,7 +258,7 @@ std::string BuildEnrichedMetadata(const EventInput& ev) {
       // TODO: clockBestWall should be the wall-clock at the frame the best
       // thumbnail was captured; for now use event.start.
       j.key("clockBestWall").val_int(static_cast<int64_t>(ev.start_ms));
-      j.key("confidence").val_int(ev.score);
+      j.key("confidence").val_int(thumbnail_confidence);
       // TODO: real per-frame bounding box.  Format is [x, y, w, h].
       j.key("coord").array_open()
         .val_double(static_cast<double>(bb.x1))

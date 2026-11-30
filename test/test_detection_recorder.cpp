@@ -3621,6 +3621,8 @@ static void test_license_plate_recording() {
   ev.property_op = "Changed";
   ev.data["State"]       = "true";
   ev.data["PlateNumber"] = "  XX-111-X ";
+  ev.data["Country"]     = " NL ";
+  ev.data["Confidence"]  = "87.4%";
   recorder.on_event(ev);
 
   CHECK(bptr->events.size() == 1, "license_plate: expected 1 event row");
@@ -3651,8 +3653,16 @@ static void test_license_plate_recording() {
           "license_plate: plate object must carry the text in matchedName");
     CHECK(plate_attrs.find("\"capturedByAiKey\":true") != std::string::npos,
           "license_plate: plate object must be marked capturedByAiKey");
+    CHECK(plate_attrs.find("\"confidence\":87") != std::string::npos,
+          "license_plate: plate object must carry the reader confidence");
+    CHECK(plate_attrs.find("\"plateCountry\":\"NL\"") != std::string::npos,
+          "license_plate: plate object must carry the country");
     CHECK(veh_attrs.find("\"matchedName\":null") != std::string::npos,
           "license_plate: the vehicle object keeps a null matchedName");
+    CHECK(veh_attrs.find("\"confidence\":100") != std::string::npos,
+          "license_plate: the vehicle object keeps its own confidence");
+    CHECK(veh_attrs.find("plateCountry") == std::string::npos,
+          "license_plate: the vehicle object must not gain the plate country");
   }
 
   bool event_label = false, object_label = false;
@@ -3693,6 +3703,10 @@ static void test_license_plate_recording() {
         "license_plate: metadata plate entry must carry the plate name");
   CHECK(md.find("\"type\":\"licensePlate\"") != std::string::npos,
         "license_plate: metadata must type the plate object");
+  CHECK(md.find("\"plateCountry\":\"NL\"") != std::string::npos,
+        "license_plate: metadata must carry the plate country");
+  CHECK(md.find("\"confidence\":87") != std::string::npos,
+        "license_plate: metadata plate entry must carry the confidence");
 
   // A plate attached to a person event is not something Protect can
   // represent; it must not invent a plate class or object.
@@ -3835,6 +3849,68 @@ static void test_license_plate_recording() {
             bptr->sdrs[0].plate == "PJ-131-X" &&
             bptr->sdrs[1].plate == "AB-123-CD",
         "license_plate: each car must keep its own plate");
+
+  onvif::protect_version::ResetForTesting();
+}
+
+// Country and Confidence travel as optional tt:SimpleItems next to
+// PlateNumber.  Confidence accepts a 0..1 fraction or a percentage and
+// lands on the plate object's attributes.confidence; an unparseable value
+// falls back to the default 100.
+static void test_plate_country_confidence_normalisation() {
+  onvif::protect_version::ResetForTesting();
+  onvif::protect_version::SetCurrent({7, 1, 47});
+
+  auto backend = std::make_unique<MockBackend>();
+  MockBackend* bptr = backend.get();
+  auto rec_or = onvif::DetectionRecorder::CreateWithBackend(std::move(backend));
+  CHECK(rec_or.ok(), "plate_normalise: CreateWithBackend failed");
+  onvif::DetectionRecorder& recorder = **rec_or;
+  recorder.set_coalesce_window(0);
+
+  auto attributes_for = [&](const std::string& event_id) -> std::string {
+    for (const auto& row : bptr->sdos) {
+      if (row.event_id == event_id && row.obj_type == "licensePlate") {
+        auto it = bptr->sdo_attributes.find(row.id);
+        if (it != bptr->sdo_attributes.end()) return it->second;
+      }
+    }
+    return {};
+  };
+  auto record = [&](const std::string& ip, const std::string& confidence,
+                    const std::string& country) {
+    onvif::OnvifEvent ev;
+    ev.camera_ip   = ip;
+    ev.topic       = "tns1:VehicleAlarm/IVB/VehicleDetect";
+    ev.event_time  = "2026-11-18T11:00:00Z";
+    ev.property_op = "Changed";
+    ev.data["State"]       = "true";
+    ev.data["PlateNumber"] = "AB-12-CD";
+    if (!confidence.empty()) ev.data["Confidence"] = confidence;
+    if (!country.empty())    ev.data["Country"]    = country;
+    recorder.on_event(ev);
+  };
+
+  record("192.168.1.250", "0.93", "");
+  CHECK(bptr->events.size() == 1, "plate_normalise: expected one event");
+  const std::string fraction = attributes_for(bptr->events[0].id);
+  CHECK(fraction.find("\"confidence\":93") != std::string::npos,
+        "plate_normalise: 0.93 must become 93, got " + fraction);
+  CHECK(fraction.find("plateCountry") == std::string::npos,
+        "plate_normalise: no country must add no key");
+
+  record("192.168.1.251", "1", "");
+  const std::string one = attributes_for(bptr->events[1].id);
+  CHECK(one.find("\"confidence\":100") != std::string::npos,
+        "plate_normalise: 1 must become 100, got " + one);
+
+  record("192.168.1.252", "not-a-number", "  nz  ");
+  const std::string invalid = attributes_for(bptr->events[2].id);
+  CHECK(invalid.find("\"confidence\":100") != std::string::npos,
+        "plate_normalise: invalid confidence keeps the default, got " +
+            invalid);
+  CHECK(invalid.find("\"plateCountry\":\"nz\"") != std::string::npos,
+        "plate_normalise: the country is trimmed and kept, got " + invalid);
 
   onvif::protect_version::ResetForTesting();
 }
@@ -4740,6 +4816,8 @@ int main() {
            [] { test_default_object_type_each_value(); });
   run_test("license_plate_recording",
            [] { test_license_plate_recording(); });
+  run_test("plate_country_confidence_normalisation",
+           [] { test_plate_country_confidence_normalisation(); });
   run_test("default_object_type_motion",
            [] { test_default_object_type_motion(); });
   run_test("default_object_type_motion_nanodet",

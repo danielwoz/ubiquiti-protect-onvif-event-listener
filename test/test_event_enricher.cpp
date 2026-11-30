@@ -91,10 +91,12 @@ void test_smart_detect_object_attributes_person() {
 
 void test_smart_detect_object_attributes_license_plate() {
   std::string s = onvif::enricher::BuildSmartDetectObjectAttributes(
-      100, "licensePlate", "XX-111-X");
+      100, "licensePlate", "XX-111-X", "NL", 87);
   CHECK_CONTAINS(s, "\"matchedName\":\"XX-111-X\"");
   CHECK_CONTAINS(s, "\"capturedByAiKey\":true");
   CHECK_CONTAINS(s, "\"objectType\":\"licensePlate\"");
+  CHECK_CONTAINS(s, "\"plateCountry\":\"NL\"");
+  CHECK_CONTAINS(s, "\"confidence\":87");
 
   // Without a plate the attribute stays null and the flag absent.
   std::string p = onvif::enricher::BuildSmartDetectObjectAttributes(
@@ -118,6 +120,8 @@ void test_metadata_license_plate_object() {
   ev.object_ids = {"veh-uuid", "plate-uuid"};
   ev.object_types = {"vehicle", "licensePlate"};
   ev.plate = "XX-111-X";
+  ev.plate_country = "NL";
+  ev.plate_confidence = 87;
 
   std::string md = onvif::enricher::BuildEnrichedMetadata(ev);
   CHECK_CONTAINS(md, "\"smartDetectObject\":\"veh-uuid\"");
@@ -129,6 +133,8 @@ void test_metadata_license_plate_object() {
   CHECK_CONTAINS(md, "\"type\":\"licensePlate\"");
   CHECK_CONTAINS(md, "\"smartDetectType:licensePlate\"");
   CHECK_CONTAINS(md, "\"capturedByAiKey\":true");
+  CHECK_CONTAINS(md, "\"plateCountry\":\"NL\"");
+  CHECK_CONTAINS(md, "\"confidence\":87");
 }
 
 void test_metadata_has_seven_top_level_keys() {

@@ -23,9 +23,12 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
 #include <map>
 #include <memory>
@@ -75,6 +78,11 @@ struct Detection {
   // Licence-plate text attached to the event by a camera or proxy that
   // reads plates.  Kept only when the detection ends up being a vehicle.
   std::string plate;
+  // Optional plate metadata carried next to PlateNumber.  Country is kept
+  // as sent; confidence is normalised to Protect's 0..100 plate scale,
+  // with -1 meaning "not supplied".
+  std::string plate_country;
+  int         plate_confidence{-1};
 };
 
 // Topics that are valid ONVIF but carry no detection we can act on --
@@ -355,15 +363,23 @@ static std::string smart_detect_types_json(const std::string& det_type,
 // check, so zone:[] crashes it on every recent event for third-party
 // cameras.  A licence-plate object puts the plate text in matchedName
 // (what the event shows and Find Anything searches) and is marked as
-// read by the camera's own reader.
+// read by the camera's own reader.  Its confidence comes from the reader
+// when the camera supplied one (Protect filters plates on
+// attributes.confidence); plateCountry keeps an optional country code
+// next to it.
 static std::string sdo_attributes_json(const std::string& obj_type,
-                                       const std::string& plate) {
+                                       const std::string& plate,
+                                       const std::string& plate_country = {},
+                                       int plate_confidence = -1) {
+  int confidence = 100;
+  if (obj_type == "licensePlate" && plate_confidence >= 0)
+    confidence = plate_confidence;
   std::string out = std::string("{")
       + "\"associatedFaceTrackerID\":null,"
       + "\"blurness\":null,";
   if (!plate.empty()) out += "\"capturedByAiKey\":true,";
   out += std::string("\"color\":null,")
-      + "\"confidence\":100,"
+      + "\"confidence\":" + std::to_string(confidence) + ","
       + "\"faceEmbed\":null,"
       + "\"faceLandmarks\":null,"
       + "\"faceMask\":null,"
@@ -373,6 +389,8 @@ static std::string sdo_attributes_json(const std::string& obj_type,
       + "\"matchedId\":null,"
       + "\"matchedName\":" + (plate.empty() ? std::string("null")
                                            : util::json_str(plate)) + ",";
+  if (!plate.empty() && !plate_country.empty())
+    out += "\"plateCountry\":" + util::json_str(plate_country) + ",";
   out += std::string("\"namesTopK\":null,")
       + "\"objectType\":" + util::json_str(obj_type) + ","
       + "\"personEmbedFromCamera\":null,"
@@ -385,27 +403,22 @@ static std::string sdo_attributes_json(const std::string& obj_type,
   return out;
 }
 
-// Plate text carried by a vehicle event as a tt:SimpleItem (cameras and
-// plate-reading proxies put it in tt:Data as PlateNumber).  Control
-// characters are dropped, the text is trimmed, and only well-formed
-// UTF-8 is kept: PostgreSQL rejects an invalid byte sequence, and that
-// INSERT failing would leave the event without its objects.  Empty when
-// nothing usable is left.
-static std::string plate_from_event(const OnvifEvent& ev) {
-  auto it = ev.data.find("PlateNumber");
-  if (it == ev.data.end()) return {};
-  constexpr int kMaxPlateChars = 24;
-  // Trim first: a fixed-width integration can pad the value with more
-  // spaces than the cap allows, and those must not count as the plate.
-  std::string in = it->second;
+// Trim @p value, drop control characters and keep only well-formed UTF-8
+// up to @p max_chars code points: PostgreSQL rejects an invalid byte
+// sequence, and that INSERT failing would leave the event without its
+// objects.  Empty when nothing usable is left.
+static std::string sanitize_utf8_text(const std::string& value, int max_chars) {
   auto not_space = [](char c) {
     return c != ' ' && c != '\t' && c != '\r' && c != '\n';
   };
+  // Trim first: a fixed-width integration can pad the value with more
+  // spaces than the cap allows, and those must not count as characters.
+  std::string in = value;
   in.erase(in.begin(), std::find_if(in.begin(), in.end(), not_space));
   in.erase(std::find_if(in.rbegin(), in.rend(), not_space).base(), in.end());
-  std::string plate;
+  std::string out;
   int chars = 0;
-  for (std::size_t i = 0; i < in.size() && chars < kMaxPlateChars;) {
+  for (std::size_t i = 0; i < in.size() && chars < max_chars;) {
     const unsigned char c = static_cast<unsigned char>(in[i]);
     std::size_t len = 0;
     uint32_t cp = 0;
@@ -443,11 +456,61 @@ static std::string plate_from_event(const OnvifEvent& ev) {
       ++i;  // drop one byte and resynchronise
       continue;
     }
-    plate.append(in, i, len);
+    out.append(in, i, len);
     i += len;
     ++chars;
   }
-  return plate;
+  return out;
+}
+
+// Plate text carried by a vehicle event as a tt:SimpleItem (cameras and
+// plate-reading proxies put it in tt:Data as PlateNumber).
+static std::string plate_from_event(const OnvifEvent& ev) {
+  auto it = ev.data.find("PlateNumber");
+  if (it == ev.data.end()) return {};
+  return sanitize_utf8_text(it->second, /*max_chars=*/24);
+}
+
+// Optional country carried next to PlateNumber as a tt:SimpleItem.
+static std::string plate_country_from_event(const OnvifEvent& ev) {
+  auto it = ev.data.find("Country");
+  if (it == ev.data.end()) return {};
+  return sanitize_utf8_text(it->second, /*max_chars=*/24);
+}
+
+// Optional plate-reader confidence carried next to PlateNumber.  Accepts a
+// 0..1 fraction ("0.93") or a percentage ("93", "93%"), and returns -1 when
+// the item is absent or unparseable.
+static int plate_confidence_from_event(const OnvifEvent& ev) {
+  auto it = ev.data.find("Confidence");
+  if (it == ev.data.end()) return -1;
+  auto not_space = [](char c) {
+    return c != ' ' && c != '\t' && c != '\r' && c != '\n';
+  };
+  std::string s = it->second;
+  s.erase(s.begin(), std::find_if(s.begin(), s.end(), not_space));
+  s.erase(std::find_if(s.rbegin(), s.rend(), not_space).base(), s.end());
+  bool percent = false;
+  if (!s.empty() && s.back() == '%') {
+    percent = true;
+    s.pop_back();
+    s.erase(std::find_if(s.rbegin(), s.rend(), not_space).base(), s.end());
+  }
+  if (s.empty()) return -1;
+  char* end = nullptr;
+  errno = 0;
+  const double value = std::strtod(s.c_str(), &end);
+  if (end == s.c_str() || errno == ERANGE || !std::isfinite(value) ||
+      value < 0) {
+    return -1;
+  }
+  while (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n') ++end;
+  if (*end != '\0') return -1;
+  const double scaled = (!percent && value <= 1.0) ? value * 100.0 : value;
+  const int64_t rounded = static_cast<int64_t>(std::lround(scaled));
+  if (rounded <= 0) return 0;
+  if (rounded >= 100) return 100;
+  return static_cast<int>(rounded);
 }
 
 }  // anonymous namespace
@@ -1990,6 +2053,10 @@ void DetectionRecorder::on_event(const OnvifEvent& ev) {
     // "ended" notification only closes an existing event, so a plate
     // carried there has nowhere to go.
     det->plate = plate_from_event(ev);
+    if (!det->plate.empty()) {
+      det->plate_country = plate_country_from_event(ev);
+      det->plate_confidence = plate_confidence_from_event(ev);
+    }
 
     // 1. Coalesce / rate-limit checks then snapshot + config read (brief lock, no I/O).
     std::string snap_url, snap_user, snap_pass, ubv_dir, cam_uuid, cam_mac;
@@ -2459,7 +2526,9 @@ void DetectionRecorder::on_event(const OnvifEvent& ev) {
         plate.empty() ? std::string() : util::generate_uuid();
     const std::string plate_attributes =
         plate.empty() ? std::string()
-                      : sdo_attributes_json("licensePlate", plate);
+                      : sdo_attributes_json("licensePlate", plate,
+                                            det->plate_country,
+                                            det->plate_confidence);
 
     // Version gate: on Protect 7.1+, write the rich events.metadata + the
     // thumbnailFullfovId + a smartDetectObjectAreas row.  On earlier
@@ -2495,6 +2564,8 @@ void DetectionRecorder::on_event(const OnvifEvent& ev) {
         ein.object_ids.push_back(plate_sdo_id);
         ein.object_types.push_back("licensePlate");
         ein.plate = plate;
+        ein.plate_country = det->plate_country;
+        ein.plate_confidence = det->plate_confidence;
       }
       rich_metadata = onvif::enricher::BuildEnrichedMetadata(ein);
       rich_bbox = onvif::enricher::PlaceholderBbox(
@@ -2525,6 +2596,8 @@ void DetectionRecorder::on_event(const OnvifEvent& ev) {
       pin.object_ids         = {plate_sdo_id};
       pin.object_types       = {"licensePlate"};
       pin.plate              = plate;
+      pin.plate_country      = det->plate_country;
+      pin.plate_confidence   = det->plate_confidence;
       plate_metadata = onvif::enricher::BuildEnrichedMetadata(pin);
     }
 

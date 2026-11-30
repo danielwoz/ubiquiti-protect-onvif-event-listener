@@ -62,6 +62,12 @@ struct EventInput {
   // Licence-plate text.  Non-empty adds a name and matchedName to the
   // licensePlate object's metadata entries.
   std::string plate;
+  // Optional country sent next to the plate.  Added to the licensePlate
+  // object's attributes as plateCountry when non-empty.
+  std::string plate_country;
+  // Optional plate-reader confidence on Protect's 0..100 scale.  A value
+  // below 0 means "not supplied" and leaves the event score in place.
+  int plate_confidence = -1;
 };
 
 // Synth a placeholder bbox sized for the given detection type.
@@ -76,10 +82,14 @@ std::string BuildEnrichedMetadata(const EventInput& ev);
 // `det_type` is the smartDetectType ("person", "vehicle", ...).  A
 // non-empty `plate` writes the text to matchedName (and marks the object
 // as read by the camera's own reader), the shape Protect uses for a
-// licensePlate object.
+// licensePlate object.  `plate_country` is added as plateCountry when
+// non-empty, and `plate_confidence` (0..100) replaces `confidence` on a
+// licensePlate object when it is not negative.
 std::string BuildSmartDetectObjectAttributes(int confidence,
                                               std::string_view det_type,
-                                              std::string_view plate = {});
+                                              std::string_view plate = {},
+                                              std::string_view plate_country = {},
+                                              int plate_confidence = -1);
 
 // Render the full areaIndexes int[] literal for SQL: e.g. "ARRAY[0,1,...,119]".
 // TODO: derive from bbox-vs-grid intersection instead of full coverage.

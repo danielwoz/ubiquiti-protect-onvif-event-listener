@@ -182,8 +182,11 @@ Optionally, per-camera UBV thumbnail files are also written to `ONVIF_UBV_DIR` i
   Protect's native licence-plate shape: `smartDetectTypes` gains
   `licensePlate`, a second `smartDetectObjects` row typed `licensePlate`
   holds the text in `attributes.matchedName`, and the `smartDetectRaws` /
-  `smartDetectTracks` payloads carry it in `licensePlate`. A plate on a
-  non-vehicle event is dropped.
+  `smartDetectTracks` payloads carry it in `licensePlate`. Optional
+  `Country` and `Confidence` items next to `PlateNumber` are kept on the
+  plate object as `attributes.plateCountry` and its `confidence` (0–100,
+  accepting a 0–1 fraction or a percentage). A plate on a non-vehicle
+  event is dropped.
 - `"end"` must be double-quoted in SQL (reserved word).
 - Thumbnail crop priority: ONVIF `tt:BoundingBox` (if w>0 && h>0) → ML detector
   (`ObjectDetector::detect()`) → smart_crop heuristic (square at 60% vertical centre).

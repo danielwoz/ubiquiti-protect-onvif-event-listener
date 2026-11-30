@@ -60,6 +60,8 @@ class MsrClient;      // forward declaration; full definition in msr_client.hpp
  *   tns1:VehicleAlarm/IVB/VehicleDetect  (Hikvision knockoff / Dahua)
  *     data["State"]    = "true"  | "false"   (always maps to "vehicle")
  *     data["PlateNumber"] = "XX-111-X"       (optional; records the plate)
+ *     data["Country"]  = "NL"                (optional; kept with the plate)
+ *     data["Confidence"] = "0.93" | "93%"    (optional; 0..100 or 0..1)
  *
  *   tns1:RuleEngine/MyRuleDetector/PeopleDetect  (Reolink)
  *     data["State"]    = "true"  | "false"   (maps to "person")
