@@ -134,15 +134,19 @@ line-height:14px;cursor:help;margin-left:4px;vertical-align:middle}
 <th style="padding:4px 6px">1h</th>
 <th style="padding:4px 6px"></th>
 <th style="padding:4px 6px">Via Protect<span class="help" title="Route thumbnail fetches through Protect's own /api/cameras/&lt;id&gt;/snapshot endpoint instead of hitting the camera's own HTTP snapshot server directly. Useful for cheap third-party cameras whose HTTP snapshot endpoint chokes or returns black frames while RTSP is streaming -- Protect is already decoding the stream, so we just grab a frame from that decode. Tradeoff: the frame is Protect's currently-decoded one, so there is 200-500 ms of slop vs the exact ONVIF-event moment. Third-party cameras only.">?</span></th>
+<th style="padding:4px 6px">Skip TLS verify<span class="help" title="Tick to skip TLS certificate verification on this camera's HTTPS snapshot fetches. Needed when the camera serves its snapshot endpoint with a self-signed certificate: the fetch otherwise fails before any request is sent, so detection thumbnails are missing. Only the thumbnail snapshot request is affected; ONVIF event traffic keeps verifying certificates. Third-party cameras only. Saved as camera_snapshot_insecure_tls (ticked = verification skipped).">?</span></th>
 <th style="padding:4px 6px" title="Untick to skip this camera entirely (no ONVIF subscription for third-party, no motion polling for first-party). Useful when another integration (e.g. a UniFi AI Port) is already handling the same physical camera and would otherwise produce duplicate events. Untick a third-party camera to make it pairable with an AI Port; it appears in Protect's pairing list after Protect restarts. Saved as excluded_cameras (issue #42).">Enabled</th>
 <th style="padding:4px 6px">Share with Protect<span class="help" title="Protect gets this camera's motion events through onvif-recorder, so the camera has just one event subscriber. Use it for cameras that allow only one (some PTZs), where Protect and onvif-recorder otherwise keep taking that one slot from each other and both miss events. Turning on the first camera, or off the last one, restarts Protect about five minutes later. If onvif-recorder isn't running, Protect goes back to the camera by itself. Third-party cameras only. Saved as protect_event_proxy_cameras.">?</span></th>
 </tr></thead>
-<tbody id="camhealth-body"><tr><td colspan="9">Loading…</td></tr></tbody></table>
+<tbody id="camhealth-body"><tr><td colspan="10">Loading…</td></tr></tbody></table>
 <div id="event-proxy-note" style="display:none;margin-top:8px;font-size:12px;color:#f0c674"></div>
 <div style="margin-top:8px;display:flex;gap:12px;align-items:center;flex-wrap:wrap">
   <button id="save-via-protect" onclick="saveViaProtect()" disabled
           style="padding:4px 12px;font-size:12px">Save via-Protect changes</button>
   <span id="save-via-protect-msg" style="font-size:12px;color:#9aa0a6"></span>
+  <button id="save-tls" onclick="saveTls()" disabled
+          style="padding:4px 12px;font-size:12px">Save TLS changes</button>
+  <span id="save-tls-msg" style="font-size:12px;color:#9aa0a6"></span>
   <button id="save-enabled" onclick="saveEnabled()" disabled
           style="padding:4px 12px;font-size:12px">Save Enabled changes</button>
   <span id="save-enabled-msg" style="font-size:12px;color:#9aa0a6"></span>
@@ -368,6 +372,7 @@ function renderConfigForm(entries){
   for (const e of entries){
     if (e.name === 'first_party_cameras') continue;  // rendered separately
     if (e.name === 'camera_snapshot_via_protect') continue;  // rendered as tickboxes on the Camera Health card
+    if (e.name === 'camera_snapshot_insecure_tls') continue; // rendered as TLS tickboxes on the Camera Health card
     if (e.name === 'excluded_cameras') continue;              // rendered as Enabled tickboxes on the Camera Health card
     if (e.name === 'protect_event_proxy_cameras') continue;   // rendered as Share with Protect tickboxes on the Camera Health card
     if (e.group !== lastGroup){
@@ -436,6 +441,7 @@ async function saveConfig(){
   for (const e of configEntries){
     if (e.name === 'first_party_cameras') continue;
     if (e.name === 'camera_snapshot_via_protect') continue;  // saved by the tickbox flow
+    if (e.name === 'camera_snapshot_insecure_tls') continue; // saved by the TLS tickbox flow
     if (e.name === 'excluded_cameras') continue;              // saved by the Enabled tickbox flow
     if (e.name === 'protect_event_proxy_cameras') continue;   // saved by the Share with Protect tickbox flow
     const el = document.getElementById('cfg-' + e.name);
@@ -526,6 +532,41 @@ async function saveViaProtect(){
   sp.classList.add('on');
   try {
     const r = await post('api/config', { camera_snapshot_via_protect: csv });
+    if (!r.ok) { if (msg) msg.textContent = r.text; sp.classList.remove('on'); return; }
+    await waitForRestart();
+    await loadCameraHealth();
+    if (msg) { msg.textContent = 'Saved.'; msg.style.color = '#a0e0a0'; }
+  } finally {
+    sp.classList.remove('on');
+  }
+}
+
+// TLS tick-box state.  Checked = skip certificate verification for this
+// camera's snapshot fetches; keyed by IP, the value shape
+// camera_snapshot_insecure_tls uses.
+let tlsServer = new Set();  // as-persisted on server
+let tlsLocal  = new Set();  // includes unsaved changes
+function updateSaveTlsState(){
+  const dirty = tlsServer.size !== tlsLocal.size
+             || [...tlsLocal].some(ip => !tlsServer.has(ip));
+  const btn = document.getElementById('save-tls');
+  if (btn) btn.disabled = !dirty;
+  const msg = document.getElementById('save-tls-msg');
+  if (msg && !dirty) msg.textContent = '';
+}
+function toggleTls(host, checked){
+  if (checked) tlsLocal.add(host); else tlsLocal.delete(host);
+  updateSaveTlsState();
+}
+async function saveTls(){
+  const csv = [...tlsLocal].sort().join(',');
+  const msg = document.getElementById('save-tls-msg');
+  const sp  = document.getElementById('spinner');
+  document.getElementById('spinner-text').textContent =
+      'Saving TLS verification and restarting service…';
+  sp.classList.add('on');
+  try {
+    const r = await post('api/config', { camera_snapshot_insecure_tls: csv });
     if (!r.ok) { if (msg) msg.textContent = r.text; sp.classList.remove('on'); return; }
     await waitForRestart();
     await loadCameraHealth();
@@ -713,7 +754,7 @@ async function loadCameraHealth(){
     renderEventProxyNote(ep);
     const body = document.getElementById('camhealth-body');
     if (!j.cameras || !j.cameras.length){
-      body.innerHTML = '<tr><td colspan="9" style="color:#7a8190">No adopted cameras.</td></tr>';
+      body.innerHTML = '<tr><td colspan="10" style="color:#7a8190">No adopted cameras.</td></tr>';
       return;
     }
     // Re-seed via-Protect state from server, but preserve any local
@@ -725,6 +766,15 @@ async function loadCameraHealth(){
     viaProtectServer = nextServer;
     if (!wasDirty) viaProtectLocal = new Set(viaProtectServer);
     updateSaveViaProtectState();
+    // Same seed/preserve pattern for the TLS column.
+    const wasTlsDirty =
+        document.getElementById('save-tls')?.disabled === false;
+    const nextTlsServer = new Set();
+    for (const c of j.cameras)
+      if (c.is_third_party && c.snapshot_insecure_tls) nextTlsServer.add(c.host);
+    tlsServer = nextTlsServer;
+    if (!wasTlsDirty) tlsLocal = new Set(tlsServer);
+    updateSaveTlsState();
     // Same seed/preserve pattern for the Enabled column.
     const wasEnabledDirty =
         document.getElementById('save-enabled')?.disabled === false;
@@ -749,7 +799,7 @@ async function loadCameraHealth(){
     body.innerHTML = j.cameras.map(c => {
       const age = c.last_event_ms ? (now - c.last_event_ms) : null;
       const hintRow = c.hint === 'needs_onvif_admin'
-        ? `<tr><td colspan="9" style="padding:4px 6px 8px 22px;color:#f0c674;font-size:11px;border-top:0">
+        ? `<tr><td colspan="10" style="padding:4px 6px 8px 22px;color:#f0c674;font-size:11px;border-top:0">
              &#9888; ONVIF event subscription rejected with <code>ter:NotAuthorized</code>.
              Most Hikvision firmware (and OEM rebadges) require a separate ONVIF user with
              <b>Administrator</b> privileges -- web-UI admin alone is not enough.
@@ -763,6 +813,13 @@ async function loadCameraHealth(){
       const viaCell = c.is_third_party
         ? `<input type="checkbox" ${checked}
                   onchange="toggleViaProtect('${c.host}', this.checked)">`
+        : '<span style="color:#5a6070">—</span>';
+      // TLS tickbox: skip certificate verification for this camera's
+      // snapshot fetches.  Third-party only.
+      const tlsChecked = tlsLocal.has(c.host) ? 'checked' : '';
+      const tlsCell = c.is_third_party
+        ? `<input type="checkbox" ${tlsChecked}
+                  onchange="toggleTls('${c.host}', this.checked)">`
         : '<span style="color:#5a6070">—</span>';
       // Enabled tickbox: shown for every camera we can identify by MAC
       // (cameras without a MAC in the DB, which is rare, can't be
@@ -805,13 +862,14 @@ async function loadCameraHealth(){
             ? '<span class="pill red">auth</span>'
             : pillFor(age)}</td>
         <td style="padding:4px 6px;text-align:center">${viaCell}</td>
+        <td style="padding:4px 6px;text-align:center">${tlsCell}</td>
         <td style="padding:4px 6px;text-align:center">${enabledCell}</td>
         <td style="padding:4px 6px;text-align:center">${shareCell}</td>
       </tr>${hintRow}`;
     }).join('');
   } catch (e) {
     document.getElementById('camhealth-body').innerHTML =
-      '<tr><td colspan="9" style="color:#e0a0a0">Failed to load camera health.</td></tr>';
+      '<tr><td colspan="10" style="color:#e0a0a0">Failed to load camera health.</td></tr>';
   }
 }
 
@@ -1429,7 +1487,8 @@ std::string camera_health_json(const std::vector<unifi::CameraHealth>& rows,
     j += "]}";
     return j;
   }
-  // Load the persisted camera_snapshot_via_protect, excluded_cameras and
+  // Load the persisted camera_snapshot_via_protect,
+  // camera_snapshot_insecure_tls, excluded_cameras and
   // protect_event_proxy_cameras settings so the UI can pre-tick the
   // right rows.  Reads the same config.json the config form writes to,
   // so this stays in sync with the tickboxes.  excluded_cameras and
@@ -1463,12 +1522,15 @@ std::string camera_health_json(const std::vector<unifi::CameraHealth>& rows,
     return out;
   };
   std::set<std::string> via_protect_ips;
+  std::set<std::string> insecure_tls_ips;
   std::set<std::string> excluded_macs;
   std::set<std::string> event_proxy_macs;
   {
     auto overrides = runtime_config::ReadFromFile(config_path);
     auto vit = overrides.find("camera_snapshot_via_protect");
     if (vit != overrides.end()) via_protect_ips = parse_csv_tokens(vit->second);
+    auto tit = overrides.find("camera_snapshot_insecure_tls");
+    if (tit != overrides.end()) insecure_tls_ips = parse_csv_tokens(tit->second);
     auto eit = overrides.find("excluded_cameras");
     if (eit != overrides.end()) {
       for (const auto& m : parse_csv_tokens(eit->second))
@@ -1497,6 +1559,8 @@ std::string camera_health_json(const std::vector<unifi::CameraHealth>& rows,
     if (r.is_third_party) {
       j += ",\"snapshot_via_protect\":";
       j += via_protect_ips.count(r.host) ? "true" : "false";
+      j += ",\"snapshot_insecure_tls\":";
+      j += insecure_tls_ips.count(r.host) ? "true" : "false";
       // Share with Protect tickbox state.  A camera without a MAC can't
       // be listed, so it is never shared.
       j += ",\"event_proxy\":";

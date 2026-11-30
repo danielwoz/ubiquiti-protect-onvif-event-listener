@@ -337,6 +337,13 @@ class DetectionRecorder {
   /// additional HTTP session is opened against the camera.
   void set_camera_snapshot_via_protect(const std::string& camera_ip);
 
+  /// Skip TLS certificate verification on snapshot fetches for
+  /// @p camera_ip.  Intended for cameras that serve their snapshot
+  /// endpoint over HTTPS with a self-signed certificate, where the
+  /// fetch fails before sending a request.  Only the snapshot request
+  /// is affected; ONVIF event traffic is unchanged.
+  void set_camera_snapshot_insecure_tls(const std::string& camera_ip);
+
   /// Object types (person, vehicle, animal, package) that are never
   /// recorded.  A per-camera set replaces the global one for that camera;
   /// an empty per-camera set re-enables every type on it.
@@ -679,6 +686,11 @@ class DetectionRecorder {
   // /api/cameras/<id>/snapshot?ts=<ms> endpoint.  Useful for cameras with
   // strict concurrent-HTTP-session limits (Amcrest / Dahua firmwares).
   std::set<std::string> camera_snapshot_via_protect_;
+
+  // Cameras whose snapshot fetches skip TLS certificate verification,
+  // set by set_camera_snapshot_insecure_tls().  The camera's snapshot
+  // URL is still used as advertised; only peer/host verification is off.
+  std::set<std::string> camera_snapshot_insecure_tls_;
   std::set<std::string> disabled_object_types_;
   std::map<std::string, std::set<std::string>> camera_disabled_object_types_;
   // Whether @p type is disabled for @p camera_ip.  Caller holds mu_.

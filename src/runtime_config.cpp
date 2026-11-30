@@ -217,6 +217,14 @@ const std::vector<Entry>& Schema() {
      "concurrent-HTTP-session limits (many Amcrest / Dahua firmwares) "
      "that sporadically 5xx while RTSP is streaming.",
      "Cameras"},
+    {"camera_snapshot_insecure_tls", Type::String,
+     "Comma-separated camera IPs whose HTTPS snapshot fetches skip TLS "
+     "certificate verification.  Needed for cameras that serve their "
+     "snapshot endpoint with a self-signed certificate, which fails "
+     "verification before the request is sent.  Use the Skip TLS verify "
+     "tickboxes on the Camera Health card above to manage this.  Only "
+     "the thumbnail snapshot request is affected.",
+     "Cameras"},
     {"protect_event_proxy_cameras", Type::String,
      "Comma-separated MAC addresses of third-party cameras whose motion "
      "events Protect gets through onvif-recorder instead of subscribing to "

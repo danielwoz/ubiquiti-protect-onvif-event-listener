@@ -536,6 +536,7 @@ static std::vector<unsigned char> fetch_snapshot_once(
     const std::string& url,
     const std::string& user,
     const std::string& password,
+    bool insecure_tls,
     long* http_code) {  // NOLINT(runtime/int)
   *http_code = 0;
   std::vector<unsigned char> buf;
@@ -552,6 +553,12 @@ static std::vector<unsigned char> fetch_snapshot_once(
   curl_easy_setopt(curl, CURLOPT_TIMEOUT,        timeout_sec);
   curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 3L);  // NOLINT(runtime/int)
   curl_easy_setopt(curl, CURLOPT_NOSIGNAL,       1L);
+  // Cameras with a self-signed certificate fail verification before any
+  // request is sent.  Opted-in cameras skip it for this request only.
+  if (insecure_tls) {
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
+  }
   curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION,  curl_write_cb);
   curl_easy_setopt(curl, CURLOPT_WRITEDATA,      &buf);
 
@@ -666,15 +673,16 @@ static std::vector<unsigned char> fetch_via_protect(
 // slow, so a second wait only delays the event.
 static std::vector<unsigned char> fetch_snapshot(const std::string& url,
                                                   const std::string& user,
-                                                  const std::string& password) {
+                                                  const std::string& password,
+                                                  bool insecure_tls) {
   long http_code = 0;  // NOLINT(runtime/int)
   std::vector<unsigned char> buf =
-      fetch_snapshot_once(url, user, password, &http_code);
+      fetch_snapshot_once(url, user, password, insecure_tls, &http_code);
   if (buf.empty() && !user.empty() && http_code != 0) {
     LOG(INFO) << "[snapshot] auth fetch of " << url
               << " failed; retrying anonymously";
     long anon_code = 0;  // NOLINT(runtime/int)
-    buf = fetch_snapshot_once(url, "", "", &anon_code);
+    buf = fetch_snapshot_once(url, "", "", insecure_tls, &anon_code);
     if (!buf.empty()) {
       LOG(INFO) << "[snapshot] anonymous fetch of " << url << " succeeded";
     }
@@ -2076,6 +2084,7 @@ void DetectionRecorder::on_event(const OnvifEvent& ev) {
     bool momentary_reopen = false;
     // Snapshot-source routing captured under the lock (see below).
     bool        snap_via_protect = false;
+    bool        snap_insecure_tls = false;
     std::string hook_url;
     int         hook_timeout_ms = 0;
     // Last thumbnail id MSR stored for this camera and when; lets a merged
@@ -2196,6 +2205,9 @@ void DetectionRecorder::on_event(const OnvifEvent& ev) {
       snap_via_protect =
           find_camera_setting(camera_snapshot_via_protect_, ev.camera_ip) !=
           camera_snapshot_via_protect_.end();
+      snap_insecure_tls =
+          find_camera_setting(camera_snapshot_insecure_tls_, ev.camera_ip) !=
+          camera_snapshot_insecure_tls_.end();
       hook_url        = thumbnail_hook_url_;
       hook_timeout_ms = thumbnail_hook_timeout_ms_;
       protect_url_copy = protect_url_;
@@ -2275,7 +2287,8 @@ void DetectionRecorder::on_event(const OnvifEvent& ev) {
       if (snapshot.empty() && !snap_url.empty()) {
         LOG(INFO) << '[' << ev.camera_ip << "] fetching snapshot from "
                   << snap_url;
-        snapshot = fetch_snapshot(snap_url, snap_user, snap_pass);
+        snapshot = fetch_snapshot(snap_url, snap_user, snap_pass,
+                                  snap_insecure_tls);
       }
       if (!snapshot.empty() && !looks_like_jpeg(snapshot)) {
         // Some cameras answer HTTP 200 with an error document (JSON, HTML)
@@ -2960,6 +2973,12 @@ void DetectionRecorder::set_camera_snapshot_via_protect(
     const std::string& camera_ip) {
   absl::MutexLock lk(&mu_);
   camera_snapshot_via_protect_.insert(camera_ip);
+}
+
+void DetectionRecorder::set_camera_snapshot_insecure_tls(
+    const std::string& camera_ip) {
+  absl::MutexLock lk(&mu_);
+  camera_snapshot_insecure_tls_.insert(camera_ip);
 }
 
 void DetectionRecorder::set_thumbnail_hook(const std::string& url,

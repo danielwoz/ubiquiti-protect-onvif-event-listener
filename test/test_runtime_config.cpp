@@ -201,6 +201,23 @@ static void test_event_proxy_entry() {
 }
 
 // ---------------------------------------------------------------
+// Test: camera_snapshot_insecure_tls is a String entry in the Cameras
+// group, so the admin page and config.json can manage it.
+// ---------------------------------------------------------------
+static void test_snapshot_insecure_tls_entry() {
+  const runtime_config::Entry* entry = nullptr;
+  for (const auto& e : runtime_config::Schema()) {
+    if (std::string(e.name) == "camera_snapshot_insecure_tls") entry = &e;
+  }
+  check(entry != nullptr, "schema contains camera_snapshot_insecure_tls");
+  if (entry == nullptr) return;
+  check(entry->type == runtime_config::Type::String,
+        "camera_snapshot_insecure_tls is a String");
+  check(std::string(entry->group) == "Cameras",
+        "camera_snapshot_insecure_tls is in the Cameras group");
+}
+
+// ---------------------------------------------------------------
 // Test: object types.  default_object_type takes the four Protect types
 // plus motion; a camera_object_types override takes the four types only.
 // ---------------------------------------------------------------
@@ -325,6 +342,7 @@ int main(int /*argc*/, char* argv[]) {
   test_missing_file();
   test_write_then_read();
   test_event_proxy_entry();
+  test_snapshot_insecure_tls_entry();
   test_validate_object_type();
   test_validate_value();
   test_for_each_ip_value();

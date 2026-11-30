@@ -736,6 +736,7 @@ All configuration is now via `absl::flags`. Pass `--help` for the full list.
 | `--camera_object_types` | _(empty)_ | Per-camera `ip=type` overrides for every event of that camera (`person` or `human`, `vehicle`, `animal`, `package`; not `motion`). |
 | `--disabled_object_types` | _(empty)_ | Comma-separated object types never recorded (`person` or `human`, `vehicle`, `animal`, `package`). |
 | `--camera_disabled_object_types` | _(empty)_ | Per-camera `ip=types` pairs (types separated by `\|`). Replaces the global list for that camera; `ip=` re-enables all. |
+| `--camera_snapshot_insecure_tls` | _(empty)_ | Comma-separated camera IPs whose HTTPS snapshot fetches skip TLS certificate verification, for cameras with self-signed certificates (issue #77). Only the thumbnail snapshot request is affected; manage it with the Skip TLS verify tickboxes on the admin page's Camera Health card. |
 | `--first_party_cameras` | _(empty)_ | Comma-separated camera IDs of first-party cameras to enable smart detection flags for in the cameras table. |
 | `--first_party_camera_models` | _(empty)_ | Comma-separated model substrings to match first-party cameras (e.g. `G3 Instant,G4 Bullet`). Case-insensitive. Merged with `--first_party_cameras`. |
 | `--poll_interval_sec` | `10` | Seconds between motion-event poll cycles for first-party cameras. |

@@ -261,6 +261,14 @@ ABSL_FLAG(std::string, camera_snapshot_via_protect, "",
     "firmwares) whose /snapshot endpoint sporadically 5xx's while RTSP "
     "is active.  Requires --protect_url + Protect >= 7.1.0.  Falls "
     "back to the direct HTTP path on failure.");
+ABSL_FLAG(std::string, camera_snapshot_insecure_tls, "",
+    "Comma-separated list of camera IPs whose HTTPS snapshot fetches "
+    "skip TLS certificate verification.  Needed for cameras that serve "
+    "their snapshot endpoint with a self-signed certificate; without "
+    "this the fetch fails before any request is sent (issue #77).  "
+    "Only the thumbnail snapshot request is affected -- ONVIF event "
+    "traffic keeps verifying certificates.  Manage it with the Skip TLS "
+    "verify tickboxes on the admin page's Camera Health card.");
 ABSL_FLAG(std::string, rtsp_audio, "",
     "Set enableRtspAudio in the Protect database for all adopted third-party "
     "cameras that have audio capability (hasAudio=true). "
@@ -1228,6 +1236,17 @@ int main(int argc, char* argv[]) {
     const std::string list = absl::GetFlag(FLAGS_camera_snapshot_via_protect);
     for (const auto& ip : parse_csv(list)) {
       if (!ip.empty()) det_rec.set_camera_snapshot_via_protect(ip);
+    }
+  }
+  {
+    const std::string list =
+        absl::GetFlag(FLAGS_camera_snapshot_insecure_tls);
+    for (const auto& ip : parse_csv(list)) {
+      if (!ip.empty()) {
+        det_rec.set_camera_snapshot_insecure_tls(ip);
+        LOG(WARNING) << "TLS certificate verification is disabled for "
+                        "snapshot fetches from " << ip;
+      }
     }
   }
 

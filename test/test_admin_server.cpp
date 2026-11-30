@@ -155,6 +155,7 @@ static void test_camera_health_event_proxy() {
   check(write_text(cfg,
                    "{\"protect_event_proxy_cameras\":"
                    "\"f0-00-00-fd-ae-d9, 112233445566\","
+                   "\"camera_snapshot_insecure_tls\":\"192.168.1.109, 10.0.0.77\","
                    "\"excluded_cameras\":\"aabbccddeeff\"}"),
         "write event proxy config");
   const std::vector<unifi::CameraHealth> rows = {
@@ -181,6 +182,13 @@ static void test_camera_health_event_proxy() {
   const std::string nomac = camera_object(j, "nomac");
   check(nomac.find("\"event_proxy\":false") != std::string::npos,
         "third-party camera without a MAC is never shared");
+
+  check(ptz.find("\"snapshot_insecure_tls\":true") != std::string::npos,
+        "listed camera skips TLS verification");
+  check(door.find("\"snapshot_insecure_tls\":false") != std::string::npos,
+        "unlisted third-party camera verifies TLS");
+  check(!g4.empty() && g4.find("snapshot_insecure_tls") == std::string::npos,
+        "first-party camera has no TLS key even when listed");
 
   const std::string missing = onvif::camera_health_json(
       rows, temp_dir() + "/admin_server_test_no_such_config.json", 1);
