@@ -3,19 +3,19 @@ Label: onvif-recorder
 Suite: early-access
 Codename: early-access
 Version: 1.0
-Date: Wed, 25 Nov 2026 09:53:29 UTC
+Date: Mon, 30 Nov 2026 20:03:44 UTC
 Architectures: arm64
 Components: main
 Description: onvif-recorder early access channel
 MD5Sum:
- 11201c7de02fb81681b8177b622ea4c3 986 main/binary-arm64/Packages
- 8364beea7f4996f2d0a5eeafb8bf6b55 622 main/binary-arm64/Packages.gz
+ 5012ab4fc858942b32d44821796e3f6b 986 main/binary-arm64/Packages
+ ec3004ce04741b7b7e2945ec7aaca8b9 622 main/binary-arm64/Packages.gz
  076d60eae68e53d636c29cd37330ba67 165 main/binary-arm64/Release
 SHA1:
- 0112923e8b5c9dbba0ab0593aed777bb80a839ce 986 main/binary-arm64/Packages
- 7120ce809260dc1ce9056b2fb46773dbff23396b 622 main/binary-arm64/Packages.gz
+ 74d892fd1cc4154bc56a0782c00ca1f9a1b7e52c 986 main/binary-arm64/Packages
+ c16bf32be2867f0f4dd8dca604349f18c53a4a08 622 main/binary-arm64/Packages.gz
  e5218f24dec7392e7a9f1d7b2817d01202470f1e 165 main/binary-arm64/Release
 SHA256:
- 705704801bb44e9c3150c28f26cb20cfa416544b4157928220022243a4476ca2 986 main/binary-arm64/Packages
- 00e2865c7a5594fe1ceeae5e5a47e4879ded6b898b6188e5e578f3268c1fce2b 622 main/binary-arm64/Packages.gz
+ f33a3ade61f8290a6b1f86633c91629f0d45bca2f0cf409b656dcb9e00c31350 986 main/binary-arm64/Packages
+ 88198c5dca9b4ce7547a09d7214118285d9bf90c6fc7043e068d9e1879f42876 622 main/binary-arm64/Packages.gz
  13bd0a78c3d0a20e054cd2668b26c2180bb3e246dfde6a3ef76e3392d023f8bb 165 main/binary-arm64/Release

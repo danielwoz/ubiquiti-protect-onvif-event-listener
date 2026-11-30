@@ -6,35 +6,35 @@ Label: onvif-recorder
 Suite: early-access
 Codename: early-access
 Version: 1.0
-Date: Wed, 25 Nov 2026 09:53:29 UTC
+Date: Mon, 30 Nov 2026 20:03:44 UTC
 Architectures: arm64
 Components: main
 Description: onvif-recorder early access channel
 MD5Sum:
- 11201c7de02fb81681b8177b622ea4c3 986 main/binary-arm64/Packages
- 8364beea7f4996f2d0a5eeafb8bf6b55 622 main/binary-arm64/Packages.gz
+ 5012ab4fc858942b32d44821796e3f6b 986 main/binary-arm64/Packages
+ ec3004ce04741b7b7e2945ec7aaca8b9 622 main/binary-arm64/Packages.gz
  076d60eae68e53d636c29cd37330ba67 165 main/binary-arm64/Release
 SHA1:
- 0112923e8b5c9dbba0ab0593aed777bb80a839ce 986 main/binary-arm64/Packages
- 7120ce809260dc1ce9056b2fb46773dbff23396b 622 main/binary-arm64/Packages.gz
+ 74d892fd1cc4154bc56a0782c00ca1f9a1b7e52c 986 main/binary-arm64/Packages
+ c16bf32be2867f0f4dd8dca604349f18c53a4a08 622 main/binary-arm64/Packages.gz
  e5218f24dec7392e7a9f1d7b2817d01202470f1e 165 main/binary-arm64/Release
 SHA256:
- 705704801bb44e9c3150c28f26cb20cfa416544b4157928220022243a4476ca2 986 main/binary-arm64/Packages
- 00e2865c7a5594fe1ceeae5e5a47e4879ded6b898b6188e5e578f3268c1fce2b 622 main/binary-arm64/Packages.gz
+ f33a3ade61f8290a6b1f86633c91629f0d45bca2f0cf409b656dcb9e00c31350 986 main/binary-arm64/Packages
+ 88198c5dca9b4ce7547a09d7214118285d9bf90c6fc7043e068d9e1879f42876 622 main/binary-arm64/Packages.gz
  13bd0a78c3d0a20e054cd2668b26c2180bb3e246dfde6a3ef76e3392d023f8bb 165 main/binary-arm64/Release
 -----BEGIN PGP SIGNATURE-----
 
-iQIzBAEBCgAdFiEEppQhR+JB3iqGS85rXQujy8Eq0qIFAmsGsBkACgkQXQujy8Eq
-0qIKmg//Ww9zYxx2RYFE9UJwTNfgyuA5QgPqEIpMY8uwMp1QsSoX5z+0lWuK33N1
-q2k9n7/x95+U+nlQrtl+GobkequDEPFPd+HnlIRkzT8s+gWvxJOIk/8y+J0VYK/U
-I8sFfZE2n94sAe4z1fmlW+ZkNGzfZVSIHiv5peaDRzvGwTD23f52Ppa0ius7vzVl
-+vNXH79aScijobeMA3N1VqPP9qVXXP4b5NJwmtU6oplyGv55YgdPqTkzmV27EaMu
-NnyDu5RwWO7UiKJ/DDTm2zRJOHRtSt4AdNBrrl315EMFfAIZSnDN99LX4htG3y0z
-mJ/jzewrYZEFhI1QOr4JfCAkdKG7YPJpiHf6rm9mmAPAokH5k+p/Oz2rmjIoSOPv
-ya1bpqJXc4WhAdkocnGuYJXmZoyIF4NBH2uKYuc/JE+gtgqNAuaCE39dyr+XveMP
-l/kngb9XQ9g3cu2K6tQHWOUgRNj6U7S8qxXe4FQp5s0cBdWZrP97XWYFjatFtZUj
-gKUTbEZT1Ght2IIGpVkZ+Tx0de/yiR3uw2iQ26ql4NTl7HxKbPwcfEYWdlYo7GGX
-BPB+8ZKOgn7d4mWl5/GaGhi6Zn8Uz8XTmQwaTjl4RYBvXaNcIzGXotzG7JGAyq5E
-Wuz67seLhvndBbz0T6m/XOyd/fgdYSjYDs96JkWYAQu4AuGie3s=
-=ombX
+iQIzBAEBCgAdFiEEppQhR+JB3iqGS85rXQujy8Eq0qIFAmsN1qAACgkQXQujy8Eq
+0qIH5g//ZACltVoMRN4StKwZNCy6bCu6n6ZyiZmkiEPIM3vVGmv9tjE8jjp8Jx9n
+1TW8uE+kCyqQGrAsM++1Xvczjsrh+05rpV54hfpo7KHOFFbhQiciXaFd238kFHwN
+6KX8z/g370b/HAcSpm8KTRbwPxEtpQs6iWrGLMzueFBMkezgQC0nkasE7iB6ocZM
+fNokTbO8q4ru11KGeG6QFlgiCGXTcM9cJ9uu5OV2n78v8B9y8gOfsOKN7EwJzMWO
+VBHcpgEyenWMzdga33t6rOLrNr1shiYmY3JN6dqcgX2Ynad9sQO92/LqYi8CW9D2
+pNB1LFW831nsvPW1sKd/sQF5ANCTeFSX1hT7Szt5kPVnv/r+vg8gSvSB0EPBR1Wy
+IW3354bnE9NH3g3Y0DujUX5aPUpNgndLulCog25pXqB21uQReHZ0rybF4FyBLHGZ
+VH9Fbtsr+fyTnzO+KJGlvDTvYdmG0CfgqsvtOYHv7QoP086RSpBXIUNGyUU4tBK5
+Ppi/5gm5Jhno9CcGIvg4+rtyPvRDOISigWyIU2P59gyUruR5MB0gorl15gsfmYkR
+JofHfQsvDsU42taqh3ke+Ha2MJlIGm9y8hSmV/SMQu2g4PzxAi5CY8i9Kuqp++T3
+a5RFwFpAtH47vve8WG7sZunuaEpUQRuxHlTuIS46/oJYmkBTqXo=
+=ywBp
 -----END PGP SIGNATURE-----
