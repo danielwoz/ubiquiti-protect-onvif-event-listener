@@ -20,7 +20,10 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
+#include <cerrno>
+#include <cstdint>
 #include <cstring>
 #include <ctime>
 #include <fstream>
@@ -28,6 +31,7 @@
 #include <utility>
 #include <vector>
 
+#include "absl/log/log.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 
@@ -312,18 +316,32 @@ static void inherit_parent_ownership(const std::string& path, bool is_dir) {
   if (slash == std::string::npos || slash == 0) return;
   struct stat parent{};
   if (stat(path.substr(0, slash).c_str(), &parent) != 0) return;
+  // O_NONBLOCK keeps a FIFO swapped in place of a new file from blocking
+  // the recorder; it has no effect on the regular files and directories
+  // this is called for.
   int fd = open(path.c_str(),
-                O_RDONLY | O_NOFOLLOW | O_CLOEXEC | (is_dir ? O_DIRECTORY : 0));
-  if (fd < 0) return;
+                O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK |
+                    (is_dir ? O_DIRECTORY : 0));
+  if (fd < 0) {
+    LOG(WARNING) << "ubv: open failed for " << path << ": "
+                 << std::strerror(errno);
+    return;
+  }
   struct stat st{};
   if (fstat(fd, &st) == 0 && S_ISDIR(st.st_mode) == is_dir) {
     // fchown before fchmod: fchown on a file clears its setuid/setgid bits.
     if (geteuid() == 0 &&
-        (st.st_uid != parent.st_uid || st.st_gid != parent.st_gid))
-      (void)fchown(fd, parent.st_uid, parent.st_gid);
+        (st.st_uid != parent.st_uid || st.st_gid != parent.st_gid) &&
+        fchown(fd, parent.st_uid, parent.st_gid) != 0) {
+      LOG(WARNING) << "ubv: fchown failed for " << path << ": "
+                   << std::strerror(errno);
+    }
     const mode_t mode = is_dir ? (parent.st_mode & 02775)
                                : (parent.st_mode & 0664);
-    if ((st.st_mode & 07777) != mode) (void)fchmod(fd, mode);
+    if ((st.st_mode & 07777) != mode && fchmod(fd, mode) != 0) {
+      LOG(WARNING) << "ubv: fchmod failed for " << path << ": "
+                   << std::strerror(errno);
+    }
   }
   close(fd);
 }
@@ -341,6 +359,17 @@ absl::Status append(const std::string& path, const Frame& frame) {
       is_new = false;
       existing_size = probe.tellg();
     }
+  }
+
+  const uint32_t file_header_record = record_size(32);
+  // A file shorter than its file-header record is truncated or is not a
+  // UBV at all.  Rewriting it is the only way to produce a valid file;
+  // appending would leave a cursor that underflows.
+  if (!is_new && existing_size < file_header_record) {
+    LOG(WARNING) << "ubv: " << path
+                 << " is shorter than a UBV header; rewriting it";
+    is_new = true;
+    existing_size = 0;
   }
 
   const uint32_t jpeg_len = static_cast<uint32_t>(frame.jpeg.size());
@@ -382,9 +411,13 @@ absl::Status append(const std::string& path, const Frame& frame) {
       return absl::InternalError("ubv::append: write error on " + path);
 
     // Update the file-header write-cursor to reflect all data after the
-    // file-header record.  File-header record = 56 bytes.
+    // file-header record.  The header record itself is excluded, and the
+    // 32-bit field is saturated rather than wrapped.
+    const uint64_t prev_cursor =
+        static_cast<uint64_t>(existing_size) - file_header_record;
+    const uint64_t cursor = prev_cursor + pair_size;
     const uint32_t new_cursor =
-        static_cast<uint32_t>(existing_size - record_size(32)) + pair_size;
+        cursor > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(cursor);
     update_file_hdr_cursor(path, new_cursor);
   }
   return absl::OkStatus();
@@ -406,13 +439,20 @@ static void mkdirs(const std::string& path) {
     inherit_parent_ownership(path, /*is_dir=*/true);
 }
 
+void match_parent_ownership(const std::string& path, bool is_dir) {
+  inherit_parent_ownership(path, is_dir);
+}
+
 std::string protect_path(const std::string& base_dir,
                          const std::string& mac,
                          uint64_t timestamp_ms) {
-  // Compute YYYY/MM/DD from timestamp.
+  // Compute YYYY/MM/DD from timestamp in the device's local timezone.
+  // Protect's recorder (msr) names its day folders by local date; using
+  // UTC here made the recorder open a different folder from msr for the
+  // hours around local midnight and could create it as root:root.
   std::time_t sec = static_cast<std::time_t>(timestamp_ms / 1000);
   std::tm tm{};
-  gmtime_r(&sec, &tm);
+  localtime_r(&sec, &tm);
   char date_buf[16];
   std::strftime(date_buf, sizeof(date_buf), "%Y/%m/%d", &tm);
 

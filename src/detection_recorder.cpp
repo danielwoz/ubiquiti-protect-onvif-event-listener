@@ -1849,9 +1849,12 @@ void DetectionRecorder::set_ubv_dir(const std::string& dir) {
   ubv_dir_ = dir;
   // Create the base directory if it doesn't exist (needed for legacy
   // IP-based flat paths; Protect-native paths create subdirs on demand).
+  // A fresh base takes its parent's owner and capped mode, so a recorder
+  // running as root does not create a root:root 0755 directory that
+  // Protect's recorder cannot write into.
   struct stat st{};
-  if (stat(dir.c_str(), &st) != 0)
-    mkdir(dir.c_str(), 0755);
+  if (stat(dir.c_str(), &st) != 0 && mkdir(dir.c_str(), 0755) == 0)
+    ubv::match_parent_ownership(dir, /*is_dir=*/true);
 }
 
 void DetectionRecorder::on_event(const OnvifEvent& ev) {
@@ -2623,9 +2626,10 @@ void DetectionRecorder::on_event(const OnvifEvent& ev) {
           std::string ubv_path;
           if (!cam_mac.empty()) {
             // Native Protect path: {base}/YYYY/MM/DD/{MAC}_0_thumbnails_{ts}.ubv
+            // The day is the local date, matching Protect's recorder.
             std::time_t sec = static_cast<std::time_t>(ts_ms / 1000);
             std::tm tm{};
-            gmtime_r(&sec, &tm);
+            localtime_r(&sec, &tm);
             char date_buf[16];
             std::strftime(date_buf, sizeof(date_buf), "%Y/%m/%d", &tm);
             std::string date_str(date_buf);
