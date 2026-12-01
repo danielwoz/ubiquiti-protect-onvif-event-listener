@@ -1,5 +1,5 @@
 Package: onvif-recorder
-Version: 1.6.46
+Version: 1.6.48
 Architecture: arm64
 Maintainer: Daniel Williams <danielwoz@gmail.com>
 Depends: libc6, systemd, adduser, procps
@@ -7,11 +7,11 @@ Recommends: unifi-protect
 Homepage: https://github.com/danielwoz/ubiquiti-protect-onvif-event-listener
 Priority: optional
 Section: net
-Filename: pool/main/o/onvif-recorder/onvif-recorder_1.6.46_arm64.deb
-Size: 13775472
-SHA256: 3736a5e06b2034c0dbb5faa1c5ed3e5e1b00cc2a5e66aa7f49a852decc80c7b1
-SHA1: 2ff880f6b26b7febd35443ab4cbe1fa670ea821c
-MD5sum: 90839d7e3e190c93aeed2f2f5de5ff1e
+Filename: pool/main/o/onvif-recorder/onvif-recorder_1.6.48_arm64.deb
+Size: 13777928
+SHA256: 181f53e7a3197f6af7221c5d74692226ee9ac5c5dc1510ab2c411fa63f7b4df7
+SHA1: ffe977568cfec4a710e0ac9f886fa22c1f7c7ff9
+MD5sum: bab485f9650ecba9b2f10c8e461ac715
 Description: ONVIF event recorder for UniFi Protect
  Subscribes to ONVIF cameras, parses their motion/smart-detect events, and
  records detection intervals into the UniFi Protect PostgreSQL database so
