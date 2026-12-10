@@ -136,6 +136,44 @@ std::string class_from_class_types(const OnvifEvent& ev) {
   return {};
 }
 
+// Axis Object Analytics scenario events (issue #78), for example
+//   tnsaxis:CameraApplicationPlatform/ObjectAnalytics/Device1Scenario1
+//   tnsaxis:CameraApplicationPlatform/ObjectAnalytics/Device1ScenarioANY
+// Alarm scenarios (object in area, line crossing, time in area) carry
+// active (1/0), classTypes and objectId.  Counting scenarios share the
+// prefix but carry totals and no "active"; they are not detections.
+constexpr char kAxisObjectAnalyticsPrefix[] = "tnsaxis:CameraApplicationPlatform/ObjectAnalytics/";
+
+bool is_axis_object_analytics_topic(const std::string& topic) {
+  return topic.rfind(kAxisObjectAnalyticsPrefix, 0) == 0;
+}
+
+// Map Axis classTypes to our internal type.  Axis sends lower-case class
+// names ("human"), unlike ONVIF's "Human", and may name a vehicle by its
+// subtype.  The value may list several classes; the first one we model
+// wins.  Returns empty when there is none.
+std::string class_from_axis_class_types(const OnvifEvent& ev) {
+  auto it = ev.data.find("classTypes");
+  if (it == ev.data.end()) return {};
+  const std::string& v = it->second;
+  size_t i = 0;
+  while (i < v.size()) {
+    size_t j = v.find_first_of(", ;", i);
+    if (j == std::string::npos) j = v.size();
+    std::string t = v.substr(i, j - i);
+    for (char& c : t)
+      c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (t == "human" || t == "face" || t == "humanface") return "human";
+    if (t == "vehicle" || t == "car" || t == "truck" || t == "bus" ||
+        t == "bike" || t == "bicycle" || t == "motorcycle" ||
+        t == "othervehicle" || t == "licenseplate")
+      return "vehicle";
+    if (t == "animal") return "animal";
+    i = j + 1;
+  }
+  return {};
+}
+
 
 // The State-shaped AI topics.  Every one of these carries a single
 // data["State"] = "true"|"false" and maps to a fixed object type, so they
@@ -169,7 +207,8 @@ bool is_ai_capable_topic(const std::string& topic) {
   for (const auto& st : kStateTopics)
     if (topic == st.topic) return true;
   return topic == "tns1:RuleEngine/FieldDetector/ObjectsInside" ||
-         topic == "tns1:RuleEngine/LineDetector/Crossed";
+         topic == "tns1:RuleEngine/LineDetector/Crossed" ||
+         is_axis_object_analytics_topic(topic);
 }
 
 // The two spellings of basic cell motion.  The second is a firmware bug
@@ -208,6 +247,28 @@ std::optional<Detection> classify(const OnvifEvent& ev,
 
     return Detection{type, inside_it->second == "true", ev.event_time,
                      /*from_fallback=*/fell_back, /*momentary=*/false,
+                     /*analytic_rule=*/true, /*plate=*/{}};
+  }
+
+  // --- Axis Object Analytics alarm scenarios (issue #78) ---
+  // Stateful: active=1 while the scenario is triggered, 0 when it clears.
+  // The class comes from classTypes; without one the default type is used
+  // and NanoDet-M may refine it (from_fallback=true).  on_event() makes a
+  // scenario's end close every type that scenario opened.
+  if (is_axis_object_analytics_topic(ev.topic)) {
+    auto it = ev.data.find("active");
+    if (it == ev.data.end()) return {};   // counting scenario: no state
+    bool active;
+    if (it->second == "1" || it->second == "true") {
+      active = true;
+    } else if (it->second == "0" || it->second == "false") {
+      active = false;
+    } else {
+      return {};
+    }
+    const std::string cls = class_from_axis_class_types(ev);
+    return Detection{cls.empty() ? fallback_type : cls, active, ev.event_time,
+                     /*from_fallback=*/cls.empty(), /*momentary=*/false,
                      /*analytic_rule=*/true, /*plate=*/{}};
   }
 
@@ -1978,8 +2039,11 @@ void DetectionRecorder::on_event(const OnvifEvent& ev) {
     // because they are what a handler for the topic would need.  An
     // empty notification has no topic to add support for, so it is
     // dropped without the warning.
+    // An Axis counting scenario (no "active") is not a detection either.
+    const bool axis_counting = is_axis_object_analytics_topic(ev.topic) &&
+                               ev.data.count("active") == 0;
     if (ev.property_op != "Initialized" &&
-        !is_known_non_detection_topic(ev.topic) &&
+        !is_known_non_detection_topic(ev.topic) && !axis_counting &&
         !is_empty_notification(ev)) {
       std::string key = ev.camera_ip + "|" + ev.topic;
       if (key.size() > kMaxTopicKeyLen) key.resize(kMaxTopicKeyLen);
@@ -2039,6 +2103,29 @@ void DetectionRecorder::on_event(const OnvifEvent& ev) {
   }
   if (!cam_override_type.empty())
     det->type = cam_override_type;
+
+  // Axis Object Analytics: remember which types a scenario opened, and
+  // have its end close those.  The active=0 may carry no classTypes, or
+  // the class of a different object, so the end's own class is not
+  // trusted.  An end for a scenario we never saw start (e.g. after a
+  // restart) falls through to the normal path below.
+  if (is_axis_object_analytics_topic(ev.topic)) {
+    std::string skey = ev.camera_ip + "|" + ev.topic;
+    if (skey.size() > kMaxTopicKeyLen) skey.resize(kMaxTopicKeyLen);
+    absl::MutexLock lk(&mu_);
+    auto sit = axis_scenario_types_.find(skey);
+    if (det->started) {
+      if (sit != axis_scenario_types_.end())
+        sit->second.insert(det->type);
+      else if (axis_scenario_types_.size() < kMaxAxisScenarios)
+        axis_scenario_types_[skey].insert(det->type);
+    } else if (sit != axis_scenario_types_.end()) {
+      const std::set<std::string> types = std::move(sit->second);
+      axis_scenario_types_.erase(sit);
+      for (const auto& t : types) end_detection_locked(ev.camera_ip, t);
+      return;
+    }
+  }
 
   // A disabled type is dropped before any work when the type is final
   // here: the camera classified it, or a per-camera override forces it.
@@ -2800,23 +2887,29 @@ void DetectionRecorder::on_event(const OnvifEvent& ev) {
     }
 
   } else {
-    // Detection ended -- UPDATE the open events row with end time + updatedAt.
     absl::MutexLock lk(&mu_);
-    auto it = open_.find(key);
-    if (it == open_.end()) return;
-
-    const uint64_t    wall_now = util::now_ms();
-    const uint64_t    end_ms   = wall_now + post_buffer_ms_;  // padded end
-    const std::string now_str  = util::utc_now_iso8601();
-    const std::string ended_id = it->second;
-
-    db_->update_event_end(ended_id, end_ms, now_str);
-    open_.erase(it);
-
-    // Coalescing: remember when this detection ended (wall-clock, unpadded)
-    // so the next detection within coalesce_window_ms_ can extend this event.
-    last_event_[key] = {ended_id, wall_now};
+    end_detection_locked(ev.camera_ip, det->type);
   }
+}
+
+void DetectionRecorder::end_detection_locked(const std::string& camera_ip,
+                                             const std::string& type) {
+  // Detection ended -- UPDATE the open events row with end time + updatedAt.
+  const auto key = std::make_pair(camera_ip, type);
+  auto it = open_.find(key);
+  if (it == open_.end()) return;
+
+  const uint64_t    wall_now = util::now_ms();
+  const uint64_t    end_ms   = wall_now + post_buffer_ms_;  // padded end
+  const std::string now_str  = util::utc_now_iso8601();
+  const std::string ended_id = it->second;
+
+  db_->update_event_end(ended_id, end_ms, now_str);
+  open_.erase(it);
+
+  // Coalescing: remember when this detection ended (wall-clock, unpadded)
+  // so the next detection within coalesce_window_ms_ can extend this event.
+  last_event_[key] = {ended_id, wall_now};
 }
 
 int DetectionRecorder::coalesce_history(int days) {
