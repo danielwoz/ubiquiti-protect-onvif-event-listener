@@ -3181,6 +3181,105 @@ static void test_class_types_mapping() {
         "unknown ClassTypes should still record via the fallback type");
 }
 
+// Issue #78: Axis Object Analytics scenario events.  The camera sends
+// lower-case classTypes ("human"), active=1/0 as the scenario state, and
+// may send the end without a class.
+static void test_axis_object_analytics() {
+  auto backend = std::make_unique<MockBackend>();
+  MockBackend* bptr = backend.get();
+  auto rec_or = onvif::DetectionRecorder::CreateWithBackend(std::move(backend));
+  if (!rec_or.ok()) {
+    CHECK(false, std::string("test_axis: CreateWithBackend failed: ")
+                 + std::string(rec_or.status().message()));
+    return;
+  }
+  onvif::DetectionRecorder& recorder = **rec_or;
+  recorder.set_buffer(0, 0);
+
+  constexpr char kAny[] =
+      "tnsaxis:CameraApplicationPlatform/ObjectAnalytics/Device1ScenarioANY";
+  constexpr char kScn1[] =
+      "tnsaxis:CameraApplicationPlatform/ObjectAnalytics/Device1Scenario1";
+
+  auto make = [](const char* ip, const char* topic, const char* active,
+                 const char* cls) {
+    onvif::OnvifEvent ev;
+    ev.camera_ip   = ip;
+    ev.topic       = topic;
+    ev.event_time  = "2026-12-06T18:40:41Z";
+    ev.property_op = "Changed";
+    ev.data["active"] = active;
+    if (cls) ev.data["classTypes"] = cls;
+    ev.data["objectId"] = "42";
+    ev.data["triggerTime"] = "2026-12-06T18:40:41Z";
+    return ev;
+  };
+  auto event_for = [&](const std::string& id) {
+    for (const auto& e : bptr->events)
+      if (e.id == id) return e;
+    return bptr->events.front();
+  };
+
+  // 1. The issue's exact payload records a person; an end with no class
+  //    still closes it.
+  recorder.on_event(make("192.168.1.230", kAny, "1", "human"));
+  CHECK(bptr->events.size() == 1,
+        "Axis human detection should record 1 event, got " +
+            std::to_string(bptr->events.size()));
+  if (bptr->events.empty()) return;
+  CHECK(bptr->events[0].sdt_json == "[\"person\"]",
+        "classTypes=human should map to person, got " +
+            bptr->events[0].sdt_json);
+  const std::string person_id = bptr->events[0].id;
+  recorder.on_event(make("192.168.1.230", kAny, "0", nullptr));
+  CHECK(event_for(person_id).end_ms != 0,
+        "active=0 without classTypes should close the person event");
+
+  // 2. Vehicle subtypes map to vehicle; "true"/"false" also accepted.
+  recorder.on_event(make("192.168.1.231", kScn1, "true", "car"));
+  CHECK(bptr->events.size() == 2, "Axis car detection should record");
+  if (bptr->events.size() < 2) return;
+  CHECK(bptr->events[1].sdt_json == "[\"vehicle\"]",
+        "classTypes=car should map to vehicle, got " +
+            bptr->events[1].sdt_json);
+  const std::string vehicle_id = bptr->events[1].id;
+  // The end names a different class: it must still close the vehicle.
+  recorder.on_event(make("192.168.1.231", kScn1, "false", "human"));
+  CHECK(event_for(vehicle_id).end_ms != 0,
+        "scenario end should close the type the scenario opened");
+
+  // 3. Scenario1 and ScenarioANY fire together for one person: one event.
+  const size_t before = bptr->events.size();
+  recorder.on_event(make("192.168.1.232", kScn1, "1", "human"));
+  recorder.on_event(make("192.168.1.232", kAny,  "1", "human"));
+  CHECK(bptr->events.size() == before + 1,
+        "Scenario1 + ScenarioANY for one person should be one event, got " +
+            std::to_string(bptr->events.size() - before));
+  recorder.on_event(make("192.168.1.232", kScn1, "0", nullptr));
+  recorder.on_event(make("192.168.1.232", kAny,  "0", nullptr));
+  if (bptr->events.size() > before)
+    CHECK(bptr->events[before].end_ms != 0,
+          "the shared person event should close");
+
+  // 4. A counting scenario (totals, no "active") records nothing.
+  const size_t before_count = bptr->events.size();
+  onvif::OnvifEvent count;
+  count.camera_ip   = "192.168.1.233";
+  count.topic       = kScn1;
+  count.event_time  = "2026-12-06T18:41:00Z";
+  count.property_op = "Changed";
+  count.data["total"] = "3";
+  count.data["totalHuman"] = "2";
+  recorder.on_event(count);
+  CHECK(bptr->events.size() == before_count,
+        "an Axis counting scenario must not record a detection");
+
+  // 5. No class at all: recorded with the default type, not dropped.
+  recorder.on_event(make("192.168.1.234", kAny, "1", ""));
+  CHECK(bptr->events.size() == before_count + 1,
+        "an Axis scenario with no class should use the default type");
+}
+
 static void test_drop_unclassified_motion(const std::string& ubv_dir) {
   // Part 1: generic motion is dropped.
   {
@@ -4837,6 +4936,8 @@ int main() {
            [] { test_momentary_reopen_does_not_stick(); });
   run_test("class_types_mapping",
            [] { test_class_types_mapping(); });
+  run_test("axis_object_analytics",
+           [] { test_axis_object_analytics(); });
   run_test("line_crossing_synthetic_duration",
            [] { test_line_crossing_synthetic_duration(); });
   run_test("reolink_face_and_animal_topics",

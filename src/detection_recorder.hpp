@@ -613,6 +613,15 @@ class DetectionRecorder {
   // avoid double-counting (both topics fire simultaneously on most cameras).
   std::set<std::string> cell_motion_cameras_;
 
+  // Axis Object Analytics (issue #78): the object types each active
+  // "<camera_ip>|<topic>" scenario has opened.  A scenario's active=0 may
+  // carry no classTypes, or the class of a different object than the one
+  // that opened it, so the end closes exactly what the scenario opened.
+  // Bounded like reported_unhandled_topics_: the key embeds a
+  // camera-controlled topic.
+  static constexpr size_t kMaxAxisScenarios = 256;
+  std::map<std::string, std::set<std::string>> axis_scenario_types_;
+
   // "<camera_ip>|<topic>" pairs we have already reported as unhandled, so
   // the warning fires once per camera per topic instead of on every
   // event.  Cameras whose only events are on topics classify() does not
@@ -696,6 +705,10 @@ class DetectionRecorder {
   // Whether @p type is disabled for @p camera_ip.  Caller holds mu_.
   bool is_type_disabled_locked(const std::string& camera_ip,
                                const std::string& type) const;
+  // Closes the open event for (camera_ip, type), if one is open, and
+  // remembers its end for coalescing.  Caller holds mu_.
+  void end_detection_locked(const std::string& camera_ip,
+                            const std::string& type);
 
   // Thumbnail failures are logged at ERROR (visible without --verbose) at
   // most once per hour per (camera, reason), and at WARNING otherwise.
