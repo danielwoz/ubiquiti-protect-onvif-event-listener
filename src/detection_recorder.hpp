@@ -613,14 +613,22 @@ class DetectionRecorder {
   // avoid double-counting (both topics fire simultaneously on most cameras).
   std::set<std::string> cell_motion_cameras_;
 
-  // Axis Object Analytics (issue #78): the object types each active
-  // "<camera_ip>|<topic>" scenario has opened.  A scenario's active=0 may
-  // carry no classTypes, or the class of a different object than the one
-  // that opened it, so the end closes exactly what the scenario opened.
-  // Bounded like reported_unhandled_topics_: the key embeds a
-  // camera-controlled topic.
+  // Axis Object Analytics (issue #78): per active scenario, the objects
+  // that scenario has seen start and the detection types each object
+  // opened.  An individual object's active=0 removes just that object, so
+  // another object or another scenario can keep the event open; a
+  // scenario-wide end (no objectId), or an end for an object we did not
+  // see start while it is the only tracked object, clears the rest.
+  // Bounded because the topic and objectId are both camera-controlled.
+  struct AxisScenarioState {
+    std::string camera_ip;
+    std::map<std::string, std::set<std::string>> objects;  // objectId -> types
+    bool objects_capped{false};
+  };
   static constexpr size_t kMaxAxisScenarios = 256;
-  std::map<std::string, std::set<std::string>> axis_scenario_types_;
+  static constexpr size_t kMaxAxisObjects   = 64;  // per scenario
+  std::map<std::string, AxisScenarioState> axis_scenarios_;
+  bool axis_scenarios_capped_{false};
 
   // "<camera_ip>|<topic>" pairs we have already reported as unhandled, so
   // the warning fires once per camera per topic instead of on every
@@ -709,6 +717,18 @@ class DetectionRecorder {
   // remembers its end for coalescing.  Caller holds mu_.
   void end_detection_locked(const std::string& camera_ip,
                             const std::string& type);
+  // Axis Object Analytics scenario bookkeeping.  Caller holds mu_.
+  std::string axis_scenario_key(const std::string& camera_ip,
+                                const std::string& topic) const;
+  void axis_scenario_start_locked(const std::string& camera_ip,
+                                  const std::string& topic,
+                                  const std::string& object_id,
+                                  const std::string& type);
+  void axis_scenario_end_locked(const std::string& camera_ip,
+                                const std::string& topic,
+                                const std::string& object_id);
+  bool axis_type_active_locked(const std::string& camera_ip,
+                               const std::string& type) const;
 
   // Thumbnail failures are logged at ERROR (visible without --verbose) at
   // most once per hour per (camera, reason), and at WARNING otherwise.

@@ -75,6 +75,7 @@
 #include "absl/log/log_sink_registry.h"
 #include "alarm_notifier.hpp"
 #include "detection_recorder.hpp"
+#include "json_value.hpp"
 #include "object_detect.hpp"
 #include "onvif_listener.hpp"
 #include "pg_util.hpp"
@@ -390,6 +391,53 @@ static std::string source_dir() {
   std::string f = __FILE__;
   auto slash = f.rfind('/');
   return (slash != std::string::npos) ? f.substr(0, slash + 1) : "./";
+}
+
+// Load ONVIF events from a parsed-event JSONL fixture.  Each line is one
+// event:
+//   {"camera_ip": "...", "topic": "...", "event_time": "...",
+//    "property_op": "...", "data": {"name": "value", ...}}
+static std::vector<onvif::OnvifEvent> load_event_fixture(
+    const std::string& path) {
+  std::ifstream f(path);
+  if (!f.is_open()) {
+    std::fprintf(stderr, "Fatal: cannot open event fixture: %s\n",
+                 path.c_str());
+    std::abort();
+  }
+  std::vector<onvif::OnvifEvent> events;
+  std::string line;
+  size_t line_no = 0;
+  while (std::getline(f, line)) {
+    ++line_no;
+    if (line.empty()) continue;
+    onvif::json::Value v;
+    if (!onvif::json::parse(line, &v)) {
+      std::fprintf(stderr, "Fatal: invalid JSON in %s:%zu\n",
+                   path.c_str(), line_no);
+      std::abort();
+    }
+    auto str = [&v](const char* name) {
+      const auto* m = v.member(name);
+      return (m != nullptr && m->type == onvif::json::Value::Type::kString)
+                 ? m->text : std::string();
+    };
+    onvif::OnvifEvent ev;
+    ev.camera_ip   = str("camera_ip");
+    ev.topic       = str("topic");
+    ev.event_time  = str("event_time");
+    ev.property_op = str("property_op");
+    const auto* data = v.member("data");
+    if (data != nullptr &&
+        data->type == onvif::json::Value::Type::kObject) {
+      for (const auto& member : data->members) {
+        if (member.second.type == onvif::json::Value::Type::kString)
+          ev.data[member.first] = member.second.text;
+      }
+    }
+    events.push_back(std::move(ev));
+  }
+  return events;
 }
 
 // Read JPEG dimensions from header only (no full decompress).
@@ -3202,7 +3250,7 @@ static void test_axis_object_analytics() {
       "tnsaxis:CameraApplicationPlatform/ObjectAnalytics/Device1Scenario1";
 
   auto make = [](const char* ip, const char* topic, const char* active,
-                 const char* cls) {
+                 const char* cls, const char* oid = "42") {
     onvif::OnvifEvent ev;
     ev.camera_ip   = ip;
     ev.topic       = topic;
@@ -3210,7 +3258,7 @@ static void test_axis_object_analytics() {
     ev.property_op = "Changed";
     ev.data["active"] = active;
     if (cls) ev.data["classTypes"] = cls;
-    ev.data["objectId"] = "42";
+    if (oid) ev.data["objectId"] = oid;
     ev.data["triggerTime"] = "2026-12-06T18:40:41Z";
     return ev;
   };
@@ -3248,6 +3296,22 @@ static void test_axis_object_analytics() {
   CHECK(event_for(vehicle_id).end_ms != 0,
         "scenario end should close the type the scenario opened");
 
+  // 2b. Common vehicle subtypes beyond car map to vehicle.  A different
+  //     camera avoids coalescing with the vehicle event just ended.
+  const size_t before_van = bptr->events.size();
+  recorder.on_event(make("192.168.1.237", kScn1, "1", "van"));
+  CHECK(bptr->events.size() == before_van + 1,
+        "Axis van detection should record");
+  if (bptr->events.size() > before_van) {
+    CHECK(bptr->events[before_van].sdt_json == "[\"vehicle\"]",
+          "classTypes=van should map to vehicle, got " +
+              bptr->events[before_van].sdt_json);
+    const std::string van_id = bptr->events[before_van].id;
+    recorder.on_event(make("192.168.1.237", kScn1, "0", nullptr));
+    CHECK(event_for(van_id).end_ms != 0,
+          "the van scenario end should close the vehicle event");
+  }
+
   // 3. Scenario1 and ScenarioANY fire together for one person: one event.
   const size_t before = bptr->events.size();
   recorder.on_event(make("192.168.1.232", kScn1, "1", "human"));
@@ -3256,10 +3320,30 @@ static void test_axis_object_analytics() {
         "Scenario1 + ScenarioANY for one person should be one event, got " +
             std::to_string(bptr->events.size() - before));
   recorder.on_event(make("192.168.1.232", kScn1, "0", nullptr));
+  if (bptr->events.size() > before)
+    CHECK(bptr->events[before].end_ms == 0,
+          "Scenario1 ending must not close the event while ScenarioANY is active");
   recorder.on_event(make("192.168.1.232", kAny,  "0", nullptr));
   if (bptr->events.size() > before)
     CHECK(bptr->events[before].end_ms != 0,
-          "the shared person event should close");
+          "the shared person event should close when the last scenario ends");
+
+  // 3b. Two objects in one scenario: one object's end leaves the other open.
+  const size_t before_objects = bptr->events.size();
+  recorder.on_event(make("192.168.1.235", kAny, "1", "human", "A"));
+  recorder.on_event(make("192.168.1.235", kAny, "1", "human", "B"));
+  CHECK(bptr->events.size() == before_objects + 1,
+        "two objects in one scenario should stay one event, got " +
+            std::to_string(bptr->events.size() - before_objects));
+  if (bptr->events.size() > before_objects) {
+    const std::string object_id = bptr->events[before_objects].id;
+    recorder.on_event(make("192.168.1.235", kAny, "0", nullptr, "A"));
+    CHECK(event_for(object_id).end_ms == 0,
+          "one object's end must not close the event while another is active");
+    recorder.on_event(make("192.168.1.235", kAny, "0", nullptr, "B"));
+    CHECK(event_for(object_id).end_ms != 0,
+          "the last object's end should close the event");
+  }
 
   // 4. A counting scenario (totals, no "active") records nothing.
   const size_t before_count = bptr->events.size();
@@ -3274,10 +3358,79 @@ static void test_axis_object_analytics() {
   CHECK(bptr->events.size() == before_count,
         "an Axis counting scenario must not record a detection");
 
+  // 4b. Counting scenarios do not mark the camera AI-capable: a following
+  //     CellMotionDetector event is still recorded.
+  const size_t before_motion = bptr->events.size();
+  onvif::OnvifEvent motion;
+  motion.camera_ip   = "192.168.1.233";
+  motion.topic       = "tns1:RuleEngine/CellMotionDetector/Motion";
+  motion.event_time  = "2026-12-06T18:41:05Z";
+  motion.property_op = "Changed";
+  motion.data["IsMotion"] = "true";
+  recorder.on_event(motion);
+  CHECK(bptr->events.size() == before_motion + 1,
+        "an Axis counting scenario must not suppress basic motion");
+
   // 5. No class at all: recorded with the default type, not dropped.
+  const size_t before_default = bptr->events.size();
   recorder.on_event(make("192.168.1.234", kAny, "1", ""));
-  CHECK(bptr->events.size() == before_count + 1,
+  CHECK(bptr->events.size() == before_default + 1,
         "an Axis scenario with no class should use the default type");
+
+  // 6. An Axis end without a tracked start must not close another rule's
+  //    event.  Cell motion opens the same fallback type the Axis end
+  //    would use, so the old fall-through would close it.
+  const size_t before_untracked = bptr->events.size();
+  onvif::OnvifEvent generic;
+  generic.camera_ip   = "192.168.1.236";
+  generic.topic       = "tns1:RuleEngine/CellMotionDetector/Motion";
+  generic.event_time  = "2026-12-06T18:42:00Z";
+  generic.property_op = "Changed";
+  generic.data["IsMotion"] = "true";
+  recorder.on_event(generic);
+  CHECK(bptr->events.size() == before_untracked + 1,
+        "the generic motion event should be recorded");
+  if (bptr->events.size() > before_untracked) {
+    const std::string open_id = bptr->events[before_untracked].id;
+    recorder.on_event(make("192.168.1.236", kAny, "0", nullptr, nullptr));
+    CHECK(event_for(open_id).end_ms == 0,
+          "an untracked Axis end must not close another rule's event");
+  }
+}
+
+// Run the exact Axis Object Analytics payload captured in issue #78 through
+// the recorder.  The fixture is parsed-event JSONL so a fuller camera capture
+// can be added without changing this harness.
+static void test_axis_object_analytics_fixture() {
+  const auto events = load_event_fixture(
+      source_dir() + "testdata/axis_object_analytics_20261206.jsonl");
+  CHECK(events.size() >= 2,
+        "Axis fixture should contain at least a start and an end");
+  if (events.size() < 2) return;
+
+  auto backend = std::make_unique<MockBackend>();
+  MockBackend* bptr = backend.get();
+  auto rec_or = onvif::DetectionRecorder::CreateWithBackend(std::move(backend));
+  if (!rec_or.ok()) {
+    CHECK(false, std::string("test_axis_fixture: CreateWithBackend failed: ")
+                 + std::string(rec_or.status().message()));
+    return;
+  }
+  onvif::DetectionRecorder& recorder = **rec_or;
+  recorder.set_buffer(0, 0);
+
+  for (const auto& ev : events) recorder.on_event(ev);
+
+  CHECK(bptr->events.size() == 1,
+        "the Axis fixture should record one event, got " +
+            std::to_string(bptr->events.size()));
+  if (bptr->events.size() == 1) {
+    CHECK(bptr->events[0].sdt_json == "[\"person\"]",
+          "the Axis fixture should record a person, got " +
+              bptr->events[0].sdt_json);
+    CHECK(bptr->events[0].end_ms != 0,
+          "the Axis fixture end should close the event");
+  }
 }
 
 static void test_drop_unclassified_motion(const std::string& ubv_dir) {
@@ -4938,6 +5091,8 @@ int main() {
            [] { test_class_types_mapping(); });
   run_test("axis_object_analytics",
            [] { test_axis_object_analytics(); });
+  run_test("axis_object_analytics_fixture",
+           [] { test_axis_object_analytics_fixture(); });
   run_test("line_crossing_synthetic_duration",
            [] { test_line_crossing_synthetic_duration(); });
   run_test("reolink_face_and_animal_topics",

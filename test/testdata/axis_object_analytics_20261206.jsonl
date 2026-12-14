@@ -1,0 +1,2 @@
+{"camera_ip":"192.168.1.230","topic":"tnsaxis:CameraApplicationPlatform/ObjectAnalytics/Device1ScenarioANY","event_time":"2026-12-06T18:40:41Z","property_op":"Changed","data":{"active":"1","classTypes":"human","objectId":"42","triggerTime":"2026-12-06T18:40:41Z"}}
+{"camera_ip":"192.168.1.230","topic":"tnsaxis:CameraApplicationPlatform/ObjectAnalytics/Device1ScenarioANY","event_time":"2026-12-06T18:40:52Z","property_op":"Changed","data":{"active":"0"}}

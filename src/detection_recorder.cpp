@@ -158,15 +158,16 @@ std::string class_from_axis_class_types(const OnvifEvent& ev) {
   const std::string& v = it->second;
   size_t i = 0;
   while (i < v.size()) {
-    size_t j = v.find_first_of(", ;", i);
+    size_t j = v.find_first_of(", ;:", i);
     if (j == std::string::npos) j = v.size();
     std::string t = v.substr(i, j - i);
     for (char& c : t)
       c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     if (t == "human" || t == "face" || t == "humanface") return "human";
     if (t == "vehicle" || t == "car" || t == "truck" || t == "bus" ||
+        t == "van" || t == "suv" || t == "pickup" || t == "trailer" ||
         t == "bike" || t == "bicycle" || t == "motorcycle" ||
-        t == "othervehicle" || t == "licenseplate")
+        t == "motorbike" || t == "othervehicle" || t == "licenseplate")
       return "vehicle";
     if (t == "animal") return "animal";
     i = j + 1;
@@ -174,6 +175,16 @@ std::string class_from_axis_class_types(const OnvifEvent& ev) {
   return {};
 }
 
+// Axis objectId is camera-controlled; cap it before it becomes a map key.
+constexpr size_t kMaxAxisObjectIdLen = 64;
+
+std::string axis_object_id_from_event(const OnvifEvent& ev) {
+  auto it = ev.data.find("objectId");
+  if (it == ev.data.end() || it->second.empty()) return {};
+  std::string id = it->second;
+  if (id.size() > kMaxAxisObjectIdLen) id.resize(kMaxAxisObjectIdLen);
+  return id;
+}
 
 // The State-shaped AI topics.  Every one of these carries a single
 // data["State"] = "true"|"false" and maps to a fixed object type, so they
@@ -202,13 +213,16 @@ constexpr StateTopic kStateTopics[] = {
 
 // Topics that prove a camera does its own object classification.  Once we
 // see one, that camera's basic CellMotionDetector traffic is suppressed to
-// avoid double-counting (and PTZ-patrol false positives).
-bool is_ai_capable_topic(const std::string& topic) {
+// avoid double-counting (and PTZ-patrol false positives).  Axis counting
+// scenarios carry no "active" and are not alarms, so a camera configured
+// only for counts keeps its basic motion events.
+bool is_ai_capable_topic(const OnvifEvent& ev) {
   for (const auto& st : kStateTopics)
-    if (topic == st.topic) return true;
-  return topic == "tns1:RuleEngine/FieldDetector/ObjectsInside" ||
-         topic == "tns1:RuleEngine/LineDetector/Crossed" ||
-         is_axis_object_analytics_topic(topic);
+    if (ev.topic == st.topic) return true;
+  return ev.topic == "tns1:RuleEngine/FieldDetector/ObjectsInside" ||
+         ev.topic == "tns1:RuleEngine/LineDetector/Crossed" ||
+         (is_axis_object_analytics_topic(ev.topic) &&
+          ev.data.count("active") > 0);
 }
 
 // The two spellings of basic cell motion.  The second is a firmware bug
@@ -2007,7 +2021,7 @@ void DetectionRecorder::on_event(const OnvifEvent& ev) {
   std::string default_obj_type, cam_override_type;
   {
     absl::MutexLock lk(&mu_);
-    if (is_ai_capable_topic(ev.topic) && ev.property_op != "Initialized") {
+    if (is_ai_capable_topic(ev) && ev.property_op != "Initialized") {
       ai_capable_cameras_.insert(ev.camera_ip);
     } else if (is_cell_motion_topic(ev.topic) &&
                ev.property_op != "Initialized") {
@@ -2104,25 +2118,18 @@ void DetectionRecorder::on_event(const OnvifEvent& ev) {
   if (!cam_override_type.empty())
     det->type = cam_override_type;
 
-  // Axis Object Analytics: remember which types a scenario opened, and
-  // have its end close those.  The active=0 may carry no classTypes, or
-  // the class of a different object, so the end's own class is not
-  // trusted.  An end for a scenario we never saw start (e.g. after a
-  // restart) falls through to the normal path below.
+  // Axis Object Analytics: track the objects each scenario has active and
+  // the types they opened.  An object's end only closes a type once no
+  // object or other scenario still has it; an end for a scenario we never
+  // saw start is ignored rather than being allowed to close an unrelated
+  // event of the same type.
   if (is_axis_object_analytics_topic(ev.topic)) {
-    std::string skey = ev.camera_ip + "|" + ev.topic;
-    if (skey.size() > kMaxTopicKeyLen) skey.resize(kMaxTopicKeyLen);
+    const std::string object_id = axis_object_id_from_event(ev);
     absl::MutexLock lk(&mu_);
-    auto sit = axis_scenario_types_.find(skey);
     if (det->started) {
-      if (sit != axis_scenario_types_.end())
-        sit->second.insert(det->type);
-      else if (axis_scenario_types_.size() < kMaxAxisScenarios)
-        axis_scenario_types_[skey].insert(det->type);
-    } else if (sit != axis_scenario_types_.end()) {
-      const std::set<std::string> types = std::move(sit->second);
-      axis_scenario_types_.erase(sit);
-      for (const auto& t : types) end_detection_locked(ev.camera_ip, t);
+      axis_scenario_start_locked(ev.camera_ip, ev.topic, object_id, det->type);
+    } else {
+      axis_scenario_end_locked(ev.camera_ip, ev.topic, object_id);
       return;
     }
   }
@@ -2910,6 +2917,98 @@ void DetectionRecorder::end_detection_locked(const std::string& camera_ip,
   // Coalescing: remember when this detection ended (wall-clock, unpadded)
   // so the next detection within coalesce_window_ms_ can extend this event.
   last_event_[key] = {ended_id, wall_now};
+}
+
+std::string DetectionRecorder::axis_scenario_key(
+    const std::string& camera_ip, const std::string& topic) const {
+  std::string key = camera_ip + "|" + topic;
+  if (key.size() > kMaxTopicKeyLen) key.resize(kMaxTopicKeyLen);
+  return key;
+}
+
+void DetectionRecorder::axis_scenario_start_locked(
+    const std::string& camera_ip, const std::string& topic,
+    const std::string& object_id, const std::string& type) {
+  const std::string key = axis_scenario_key(camera_ip, topic);
+  auto it = axis_scenarios_.find(key);
+  if (it == axis_scenarios_.end()) {
+    if (axis_scenarios_.size() >= kMaxAxisScenarios) {
+      if (!axis_scenarios_capped_) {
+        axis_scenarios_capped_ = true;
+        LOG(WARNING) << "[axis] scenario map reached its "
+                     << kMaxAxisScenarios
+                     << "-entry cap; further scenarios are not tracked";
+      }
+      return;
+    }
+    AxisScenarioState state;
+    state.camera_ip = camera_ip;
+    it = axis_scenarios_.emplace(key, std::move(state)).first;
+  }
+
+  auto& objects = it->second.objects;
+  auto oit = objects.find(object_id);
+  if (oit == objects.end()) {
+    if (objects.size() >= kMaxAxisObjects) {
+      if (!it->second.objects_capped) {
+        it->second.objects_capped = true;
+        LOG(WARNING) << "[axis] " << camera_ip << " reached the "
+                     << kMaxAxisObjects
+                     << "-object cap for a scenario; further objects are "
+                        "not tracked";
+      }
+      return;
+    }
+    oit = objects.emplace(object_id, std::set<std::string>{}).first;
+  }
+  oit->second.insert(type);
+}
+
+void DetectionRecorder::axis_scenario_end_locked(
+    const std::string& camera_ip, const std::string& topic,
+    const std::string& object_id) {
+  const std::string key = axis_scenario_key(camera_ip, topic);
+  auto it = axis_scenarios_.find(key);
+  if (it == axis_scenarios_.end()) return;
+
+  auto& objects = it->second.objects;
+  std::set<std::string> before;
+  for (const auto& object : objects)
+    before.insert(object.second.begin(), object.second.end());
+
+  if (object_id.empty()) {
+    objects.clear();
+  } else {
+    auto oit = objects.find(object_id);
+    if (oit != objects.end()) {
+      objects.erase(oit);
+    } else if (objects.size() == 1) {
+      // The start carried no objectId, or a different one; with a single
+      // active object an untracked end can only mean the scenario ended.
+      objects.clear();
+    }
+  }
+
+  std::set<std::string> after;
+  for (const auto& object : objects)
+    after.insert(object.second.begin(), object.second.end());
+  if (objects.empty()) axis_scenarios_.erase(it);
+
+  for (const auto& type : before) {
+    if (after.count(type)) continue;
+    if (!axis_type_active_locked(camera_ip, type))
+      end_detection_locked(camera_ip, type);
+  }
+}
+
+bool DetectionRecorder::axis_type_active_locked(
+    const std::string& camera_ip, const std::string& type) const {
+  for (const auto& entry : axis_scenarios_) {
+    if (entry.second.camera_ip != camera_ip) continue;
+    for (const auto& object : entry.second.objects)
+      if (object.second.count(type)) return true;
+  }
+  return false;
 }
 
 int DetectionRecorder::coalesce_history(int days) {

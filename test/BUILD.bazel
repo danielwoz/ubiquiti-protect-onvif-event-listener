@@ -244,6 +244,7 @@ cc_test(
         "//test:tsan_suppressions",
         "@nanodet_m_bin//file",
         "@nanodet_m_param//file",
+        "testdata/axis_object_analytics_20261206.jsonl",
         "testdata/security_cam_vehicle.jpg",
         "testdata/snapshot_108.jpg",
         "testdata/snapshot_109.jpg",
@@ -252,6 +253,7 @@ cc_test(
     deps = [
         "//:alarm_notifier",
         "//:detection_recorder",
+        "//:json_value",
         "//:msr_client",
         "//:object_detect",
         "//:pg_util",
