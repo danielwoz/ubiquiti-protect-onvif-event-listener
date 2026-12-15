@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generated_at": "2026-12-15T10:33:11Z",
+  "generated_at": "2026-12-15T10:48:57Z",
   "default": "early-access",
   "channels": [
     {
@@ -18,8 +18,8 @@
       "aliases": [],
       "label": "Release Candidate",
       "description": "Releases promoted from Latest after testing on a live device.",
-      "version": "1.6.48",
-      "updated_at": "2026-12-01T01:44:01Z"
+      "version": "1.6.50",
+      "updated_at": "2026-12-15T10:48:57Z"
     },
     {
       "id": "stable",
