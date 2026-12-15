@@ -3,19 +3,19 @@ Label: onvif-recorder
 Suite: stable
 Codename: stable
 Version: 1.0
-Date: Tue, 01 Dec 2026 01:44:40 UTC
+Date: Tue, 15 Dec 2026 10:50:25 UTC
 Architectures: arm64
 Components: main
 Description: onvif-recorder stable channel
 MD5Sum:
- 5012ab4fc858942b32d44821796e3f6b 986 main/binary-arm64/Packages
- ec3004ce04741b7b7e2945ec7aaca8b9 622 main/binary-arm64/Packages.gz
+ 8fe2e7db3d22f856d7f44417c2cab6c4 986 main/binary-arm64/Packages
+ 7ab51d3aee0912e4f5a1a2b0d5911e74 624 main/binary-arm64/Packages.gz
  5b0d463a62135a82f3c045bd284dabda 153 main/binary-arm64/Release
 SHA1:
- 74d892fd1cc4154bc56a0782c00ca1f9a1b7e52c 986 main/binary-arm64/Packages
- c16bf32be2867f0f4dd8dca604349f18c53a4a08 622 main/binary-arm64/Packages.gz
+ 96b579a1f2f124456fb15cf7dd49775198882da2 986 main/binary-arm64/Packages
+ c9a69560ad80424c9bbd31c9ff07a78ecda7bf02 624 main/binary-arm64/Packages.gz
  602e4d1942e7372479e6bc986b3c24ce07bd25a5 153 main/binary-arm64/Release
 SHA256:
- f33a3ade61f8290a6b1f86633c91629f0d45bca2f0cf409b656dcb9e00c31350 986 main/binary-arm64/Packages
- 88198c5dca9b4ce7547a09d7214118285d9bf90c6fc7043e068d9e1879f42876 622 main/binary-arm64/Packages.gz
+ 7814af02d98d38941fd82c0f63d30a39971dc77333e5a6ae410c5c5008e339bc 986 main/binary-arm64/Packages
+ 0a3dfe09c47f7ecb914b252cee65def99307cf67ef42db1677aca4d9c7262ff3 624 main/binary-arm64/Packages.gz
  b44ba30daf8e3d33127ee15a9ce8185a34461185153db4211fd70824bee58d19 153 main/binary-arm64/Release
