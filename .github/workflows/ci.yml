@@ -66,7 +66,7 @@ jobs:
       # the wall clock here, and none of it changes between runs.  Keyed on
       # the files that actually determine those outputs.
       - name: Restore Bazel disk cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/.bazel-disk
           key: bazel-disk-${{ runner.os }}-${{ hashFiles('WORKSPACE', '.bazelversion', 'BUILD.bazel', 'third_party/**') }}
@@ -82,7 +82,7 @@ jobs:
 
       - name: Upload test logs on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: bazel-test-logs
           path: ~/.cache/bazel/x86/execroot/_main/bazel-out/*/testlogs/**

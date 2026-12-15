@@ -104,7 +104,7 @@ jobs:
             --clobber
 
       - name: Hand the .deb to the apt publish job
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: onvif-recorder-deb
           path: dist/onvif-recorder_${{ steps.ver.outputs.version }}_arm64.deb
@@ -144,7 +144,7 @@ jobs:
 
       - name: Download .deb
         if: env.GPG_KEYID != ''
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: onvif-recorder-deb
           path: dist

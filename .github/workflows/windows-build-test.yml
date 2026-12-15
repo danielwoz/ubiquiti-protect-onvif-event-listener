@@ -23,7 +23,7 @@ jobs:
           ref: ${{ github.event.inputs.ref }}
 
       - name: Set up .NET 8
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '8.0.x'
 
@@ -42,7 +42,7 @@ jobs:
           -o publish-out
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: OnvifRecorderInstaller-test
           path: publish-out/OnvifRecorderInstaller.exe
