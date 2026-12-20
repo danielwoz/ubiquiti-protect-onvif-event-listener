@@ -492,12 +492,25 @@ cc_library(
 )
 
 cc_library(
+    name = "baseline_filter",
+    srcs = ["src/baseline_filter.cpp"],
+    hdrs = ["src/baseline_filter.hpp"],
+    strip_include_prefix = "src",
+    deps = [
+        ":jpeg_crop",
+        ":object_detect",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
     name = "detection_recorder",
     srcs = ["src/detection_recorder.cpp"],
     hdrs = ["src/detection_recorder.hpp"],
     strip_include_prefix = "src",
     deps = [
         ":alarm_notifier",
+        ":baseline_filter",
         ":contention_profiler",
         ":event_enricher",
         ":jpeg_crop",
