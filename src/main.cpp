@@ -443,6 +443,11 @@ ABSL_FLAG(double, baseline_iou, 0.5,
     "Box overlap (intersection over union, 0-1] at which a detection counts "
     "as the same stationary object as one in the baseline frame. Default "
     "0.5.");
+ABSL_FLAG(double, baseline_min_confidence, 0.2,
+    "NanoDet-M confidence threshold for the --baseline_suppression frame. "
+    "Lower than the normal 0.35 so an object the detector only weakly sees "
+    "(a car at the frame edge, at night) still counts as already present. "
+    "Default 0.2.");
 ABSL_FLAG(bool, motion_push, true,
     "Reactive motion polling via Postgres LISTEN/NOTIFY. When true "
     "(default), motion_poller installs an AFTER-INSERT trigger on the "
@@ -1155,14 +1160,20 @@ int main(int argc, char* argv[]) {
                    << " out of range (0,1]; using 0.5";
       iou = 0.5;
     }
+    double min_conf = absl::GetFlag(FLAGS_baseline_min_confidence);
+    if (!(min_conf > 0.0 && min_conf <= 1.0)) {
+      LOG(WARNING) << "[detect] --baseline_min_confidence=" << min_conf
+                   << " out of range (0,1]; using 0.2";
+      min_conf = 0.2;
+    }
     const bool baseline = absl::GetFlag(FLAGS_baseline_suppression);
     det_rec.set_baseline_suppression(
         baseline, absl::GetFlag(FLAGS_baseline_offset_ms),
-        static_cast<float>(iou));
+        static_cast<float>(iou), static_cast<float>(min_conf));
     if (baseline)
       LOG(INFO) << "[detect] baseline suppression on (offset="
                 << absl::GetFlag(FLAGS_baseline_offset_ms)
-                << "ms iou=" << iou << ")";
+                << "ms iou=" << iou << " min_confidence=" << min_conf << ")";
   }
 
   // Object types.  An unknown type is reported and recorded as person.

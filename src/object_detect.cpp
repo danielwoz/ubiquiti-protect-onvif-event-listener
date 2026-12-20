@@ -245,9 +245,10 @@ ObjectDetector::~ObjectDetector() = default;
 // ---------------------------------------------------------------------------
 
 std::vector<Detection> ObjectDetector::detect_all(
-    const std::vector<uint8_t>& jpeg_bytes) const {
+    const std::vector<uint8_t>& jpeg_bytes, float min_confidence) const {
 #ifndef WITH_NCNN
   (void)jpeg_bytes;
+  (void)min_confidence;
   return {};
 #else
   if (!impl_ || jpeg_bytes.empty()) return {};
@@ -342,7 +343,7 @@ std::vector<Detection> ObjectDetector::detect_all(
   ex.extract("839", dis_stride32);
 
   // ---- Decode proposals ---------------------------------------------------
-  static constexpr float kProbThreshold = 0.35f;
+  const float kProbThreshold = min_confidence;
   static constexpr float kNmsThreshold  = 0.5f;
 
   std::vector<Det> dets;

@@ -144,9 +144,15 @@ class ObjectDetector {
   /// frame (e.g. a parked car + a person already in the scene) so subsequent
   /// detections of those same classes can be suppressed as not-new.
   /// Returns an empty vector if NCNN is not compiled in, the JPEG is invalid,
-  /// or no detection clears the confidence threshold.
+  /// or no detection clears the confidence threshold.  @p min_confidence
+  /// overrides the default threshold (kDefaultMinConfidence); a lower value
+  /// suits baseline frames, where a weak hit should still count as present.
   std::vector<Detection> detect_all(
-      const std::vector<uint8_t>& jpeg_bytes) const;
+      const std::vector<uint8_t>& jpeg_bytes,
+      float min_confidence = kDefaultMinConfidence) const;
+
+  /// Default detection confidence threshold.
+  static constexpr float kDefaultMinConfidence = 0.35f;
 
  private:
   ObjectDetector() = default;

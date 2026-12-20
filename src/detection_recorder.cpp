@@ -1982,11 +1982,13 @@ void DetectionRecorder::set_drop_unclassified_motion(bool drop) {
 
 void DetectionRecorder::set_baseline_suppression(bool enable,
                                                  uint32_t offset_ms,
-                                                 float iou) {
+                                                 float iou,
+                                                 float min_confidence) {
   absl::MutexLock lk(&mu_);
   baseline_suppression_ = enable;
   baseline_offset_ms_ = offset_ms;
   baseline_iou_ = iou;
+  baseline_min_confidence_ = min_confidence;
 }
 
 void DetectionRecorder::set_momentary_event_sec(uint32_t sec) {
@@ -2183,6 +2185,7 @@ void DetectionRecorder::on_event(const OnvifEvent& ev) {
     bool baseline_enabled = false;
     uint32_t baseline_offset_ms = 0;
     float baseline_iou = 0.5f;
+    float baseline_min_conf = 0.2f;
     AlarmNotifier* alarm_notif;
     MsrClient* msr;
     bool msr_drop_on_failure;
@@ -2312,6 +2315,7 @@ void DetectionRecorder::on_event(const OnvifEvent& ev) {
       baseline_enabled   = baseline_suppression_;
       baseline_offset_ms = baseline_offset_ms_;
       baseline_iou       = baseline_iou_;
+      baseline_min_conf  = baseline_min_confidence_;
       alarm_notif  = alarm_notifier_;
       msr          = msr_client_;
       msr_drop_on_failure = msr_drop_on_failure_;
@@ -2451,7 +2455,8 @@ void DetectionRecorder::on_event(const OnvifEvent& ev) {
                                                  protect_user_id_provider_copy,
                                                  cam_uuid, base_ts);
               if (!base_jpeg.empty() && looks_like_jpeg(base_jpeg)) {
-                const auto base = det_ptr->detect_all(base_jpeg);
+                const auto base =
+                    det_ptr->detect_all(base_jpeg, baseline_min_conf);
                 const auto kept =
                     object_detect::suppress_baseline(current, base, baseline_iou);
                 LOG(INFO) << '[' << ev.camera_ip << "] baseline: "

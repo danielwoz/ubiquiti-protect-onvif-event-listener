@@ -295,7 +295,11 @@ class DetectionRecorder {
   /// Protect URL and user id provider; without them, or if the earlier
   /// frame can't be fetched, classification proceeds without it.
   /// Default off.
-  void set_baseline_suppression(bool enable, uint32_t offset_ms, float iou);
+  /// @p min_confidence is the detection threshold used on the baseline
+  /// frame; below the normal threshold so an object NanoDet-M only weakly
+  /// sees (e.g. a car at the frame edge) still counts as already there.
+  void set_baseline_suppression(bool enable, uint32_t offset_ms, float iou,
+                                float min_confidence = 0.2f);
 
   /// When enabled, thumbnail IDs use the MSR "{MAC}-{timestamp_ms}" format
   /// (length != 24) matching the native Protect convention, instead of the
@@ -593,6 +597,7 @@ class DetectionRecorder {
   bool     baseline_suppression_{false};
   uint32_t baseline_offset_ms_{5000};
   float    baseline_iou_{0.5f};
+  float    baseline_min_confidence_{0.2f};
 
   // Snapshot info per camera IP -- written before run(), read-only after.
   std::map<std::string, SnapshotInfo> snapshot_info_;
