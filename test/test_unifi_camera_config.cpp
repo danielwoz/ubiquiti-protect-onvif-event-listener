@@ -21,6 +21,7 @@
  */
 
 #include <iostream>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -251,6 +252,24 @@ static void test_logged_lines_retain() {
   check(!logged.changed("b", lines), "logged-lines: a retained camera stays quiet");
 }
 
+// Pairing changes since start-up: a served camera now paired, and a camera
+// skipped as paired that is still in Protect but no longer paired.
+static void test_ai_port_pairing_change() {
+  const std::set<std::string> served = {"a", "b", "fp"};
+  const std::set<std::string> skipped = {"p1", "p2", "gone"};
+  const std::set<std::string> present = {"a", "b", "p1", "p2"};
+  auto none = unifi::ai_port_pairing_change(served, skipped, present,
+                                            {"p1", "p2", "gone"});
+  check(!none.any(), "pairing: nothing changed");
+  auto c = unifi::ai_port_pairing_change(served, skipped, present,
+                                         {"b", "fp", "p2"});
+  check(c.paired == std::vector<std::string>{"b", "fp"},
+        "pairing: served cameras now paired");
+  check(c.unpaired == std::vector<std::string>{"p1"},
+        "pairing: skipped camera unpaired, a removed one not counted");
+  check(c.any(), "pairing: change reported");
+}
+
 int main() {
   test_build_connstr_default();
   test_build_connstr_with_password();
@@ -279,6 +298,8 @@ int main() {
 
   test_logged_lines_change_only();
   test_logged_lines_retain();
+
+  test_ai_port_pairing_change();
 
   std::cout << "test_unifi_camera_config: "
             << g_pass << " passed, " << g_fail << " failed\n";

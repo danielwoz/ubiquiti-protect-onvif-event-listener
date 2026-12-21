@@ -16,6 +16,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>  // NOLINT(build/c++11)
 #include <string>
@@ -88,6 +89,15 @@ class AdminServer {
   /// before or after start(), from any thread.
   void set_local_patches_status_fn(LocalPatchesStatusFn fn);
 
+  /// Returns the AI Port pairing patch's state as a JSON object (see
+  /// ai_port_patch_json()).
+  using AiPortPatchFn = std::function<std::string()>;
+
+  /// Set the source of "patch" in GET /api/ai_port.  Without one, or when
+  /// it returns an empty string, the patch is reported as not run.
+  /// Callable before or after start(), from any thread.
+  void set_ai_port_patch_fn(AiPortPatchFn fn);
+
   /// Return the port the server is listening on. Only meaningful after a
   /// successful start().  Useful when start() was called with port=0.
   uint16_t port() const { return port_; }
@@ -105,6 +115,7 @@ class AdminServer {
   // The provider's JSON, or an empty string without one.
   std::string event_proxy_status() const;
   std::string local_patches_status() const;
+  std::string ai_port_patch() const;
 
   ::MHD_Daemon* daemon_{nullptr};
   // State the request handler reads; set while the daemon runs.
@@ -122,6 +133,8 @@ class AdminServer {
   EventProxyStatusFn event_proxy_fn_;  // guarded by event_proxy_mu_
   mutable std::mutex local_patches_mu_;
   LocalPatchesStatusFn local_patches_fn_;  // guarded by local_patches_mu_
+  mutable std::mutex ai_port_mu_;
+  AiPortPatchFn ai_port_fn_;  // guarded by ai_port_mu_
   uint16_t port_{0};
 };
 
@@ -132,6 +145,60 @@ class AdminServer {
 std::string camera_health_json(const std::vector<unifi::CameraHealth>& rows,
                                const std::string& config_path,
                                uint64_t now_ms);
+
+/// The "patch" object of GET /api/ai_port: {"patching":@p patching,
+/// "enabled":@p enabled,"outcome":@p outcome}, where @p patching is
+/// --patch_alarm_picker, @p enabled --patch_ai_port_pairing and @p outcome
+/// the last pass's outcome as named by protect_ui::patch_outcome_name().
+std::string ai_port_patch_json(bool patching, bool enabled,
+                               const std::string& outcome);
+
+/// One "Connection count exceed" line of Protect's aiport.log: the AI Port
+/// refused a camera's stream, and Protect unpaired the camera by itself,
+/// without logging an unpairing.
+struct AiPortUnpair {
+  std::string time;   ///< the line's timestamp as logged (UTC, ISO 8601)
+  uint64_t time_ms{0};
+  std::string name;   ///< the camera's name in the line
+  std::string mac;    ///< upper case, no separators
+};
+
+/// The latest such line for each camera in @p log_text, oldest first.
+/// Lines are read as Protect 7.4 writes them:
+///   <ISO time> - error: Connection count exceed for <name> [<MAC> @ <host>]
+///   connection_exceed
+/// (one line).  Others are skipped, and so are lines dated after @p now_ms,
+/// so a line with a wrong time cannot hide the real ones.
+std::vector<AiPortUnpair> parse_aiport_unpairs(const std::string& log_text,
+                                               uint64_t now_ms);
+
+/// Days a "Connection count exceed" line is reported for.
+inline constexpr int kAiPortUnpairWindowDays = 30;
+
+/// What GET /api/ai_port reports.
+struct AiPortView {
+  /// ai_port_patch_json()'s object.
+  std::string patch_json;
+  /// HTTP status of Protect's GET /api/aiports; 0 when it did not answer.
+  long aiports_status{0};  // NOLINT(runtime/int)
+  /// Its body when the status is 200.
+  std::string aiports_body;
+  /// Whether the database said which cameras are paired.
+  bool paired_known{false};
+  /// The cameras the database shows as paired.
+  std::vector<unifi::AiPortPairedCamera> paired;
+  /// Each paired camera's AI Port capacity points by camera id, as
+  /// Protect's API reports them.
+  std::map<std::string, double> points;
+  /// From parse_aiport_unpairs(); reported when at most
+  /// kAiPortUnpairWindowDays old at @p now_ms and their camera is not
+  /// paired now, and only when paired_known.
+  std::vector<AiPortUnpair> unpairs;
+  uint64_t now_ms{0};
+};
+
+/// Body of GET /api/ai_port for @p view.
+std::string ai_port_json(const AiPortView& view);
 
 /// Replace the query string of each named URL-valued key in a flat JSON
 /// object with "?[REDACTED]".  Used on config.json in the diagnostic dump.

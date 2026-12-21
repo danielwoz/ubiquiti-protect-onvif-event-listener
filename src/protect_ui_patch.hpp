@@ -25,8 +25,8 @@
 
 namespace protect_ui {
 
-/// The optional service.js patches patch_alarm_picker() applies.  A patch
-/// that is off is removed again where an earlier run applied it.
+/// The optional patches patch_alarm_picker() applies.  A patch that is off
+/// is removed again where an earlier run applied it.
 struct PatchOptions {
   /// Protect's ONVIF client sends the WS-Addressing To and Action headers
   /// with PullMessages, Renew and Unsubscribe (Protect 7.1+).
@@ -38,6 +38,12 @@ struct PatchOptions {
   /// Path of the user's local patches file (--local_patches), read on
   /// every pass; empty for none.  See load_local_patches().
   std::string local_patches{};
+  /// Protect's AI Port pairing dialog (Protect 7.4) offers cameras whatever
+  /// their AI features, so it lists the third-party cameras onvif-recorder
+  /// marks as licence-plate capable.  Changes the UI bundles (swai*.js,
+  /// vantage*.js), so it shows when Protect is next loaded in the browser
+  /// at the console's own address.
+  bool ai_port_pairing = true;
 };
 
 /// One entry of the local patches file: a literal find/replace in one of
@@ -121,11 +127,15 @@ struct LocalPatchOutcome {
   std::string error{};
 };
 
-/// Outcome of each optional service.js patch in one patch_alarm_picker()
-/// call.
+/// Outcome of each optional patch in one patch_alarm_picker() call.
 struct PatchReport {
   PatchOutcome onvif_addressing = PatchOutcome::kNotRun;
   PatchOutcome event_proxy = PatchOutcome::kNotRun;
+  /// Over all UI bundles: kAmbiguous or kNotRun when a bundle with the
+  /// pairing dialog could not be patched, else kApplied or kRemoved when
+  /// this call changed one, else kAlready or kAbsent; kNotApplicable when
+  /// no bundle has the dialog's code, kNotRun when none was read.
+  PatchOutcome ai_port_pairing = PatchOutcome::kNotRun;
   /// PatchOptions::local_patches of the call.
   std::string local_patches_path;
   /// LocalPatches::error of the local patches file: it could not be read,
@@ -155,8 +165,10 @@ std::string local_patches_json(const PatchReport& report);
 /// @p opts.onvif_addressing it also makes Protect's own ONVIF client send the
 /// WS-Addressing To and Action headers with its event requests (Protect
 /// 7.1+), which some cameras (Reolink) require.  With @p opts.event_proxy it
-/// routes Protect's ONVIF event subscriptions through onvif-recorder (see
-/// PatchOptions).  An option that is off removes its change again.  The
+/// routes Protect's ONVIF event subscriptions through onvif-recorder, and
+/// with @p opts.ai_port_pairing it makes the AI Port pairing dialog offer
+/// the cameras onvif-recorder manages (see PatchOptions).  An option that
+/// is off removes its change again.  The
 /// valid entries of the local patches file @p opts.local_patches follow
 /// onvif-recorder's own patches; invalid ones are skipped (see
 /// parse_local_patches()).  Each local patch not applied and each problem

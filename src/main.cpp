@@ -26,6 +26,7 @@
 #include <sys/stat.h>
 #include <sys/sysinfo.h>
 #include <sys/utsname.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
@@ -371,7 +372,9 @@ ABSL_FLAG(std::string, excluded_cameras, "",
     "already managed by another integration (e.g. a UniFi AI Port) and "
     "would otherwise produce duplicate detection events (issue #42).  "
     "Excluding a third-party camera also lets Protect's AI Port pairing "
-    "list it (issue #67).  Cameras already paired with an AI Port are "
+    "list it (issue #67), which is needed only when "
+    "--patch_ai_port_pairing is off or does not apply to this Protect "
+    "version.  Cameras already paired with an AI Port are "
     "skipped automatically.  Managed via a per-row tickbox on the Camera "
     "Health card at /onvif/admin/.");
 ABSL_FLAG(std::string, first_party_cameras, "",
@@ -443,7 +446,8 @@ ABSL_FLAG(bool, patch_alarm_picker, true,
     "in the alarm creation picker. The patch is idempotent and re-applied "
     "on every startup so it survives firmware updates. The original file "
     "is backed up to swai.js.bak before each patch. Set to false to stop "
-    "patching Protect files, including --patch_onvif_addressing; patches "
+    "patching Protect files, including --patch_onvif_addressing and "
+    "--patch_ai_port_pairing; patches "
     "already applied stay until Protect is updated or --rollback runs.");
 ABSL_FLAG(bool, patch_onvif_addressing, true,
     "Patch Protect's own ONVIF client (Protect 7.1+) to send the "
@@ -454,6 +458,19 @@ ABSL_FLAG(bool, patch_onvif_addressing, true,
     "change when it next starts; with --auto_heal_protect it is restarted "
     "for that automatically. Setting this to false removes the change "
     "again. Needs --patch_alarm_picker.");
+ABSL_FLAG(bool, patch_ai_port_pairing, true,
+    "Patch Protect's AI Port pairing dialog (Protect 7.4) so it lists "
+    "cameras whatever their face or licence-plate detection. onvif-recorder "
+    "marks the third-party cameras it manages as licence-plate capable, so "
+    "their detections panel shows, and the stock dialog hides every such "
+    "camera; UniFi cameras with their own face or licence-plate detection "
+    "are listed too, and while an AI Port has no cameras paired, Protect's "
+    "camera panel suggests pairing them as well. The patch changes "
+    "Protect's web code on the console, "
+    "so pair and unpair AI Port cameras from https://<console-address>/"
+    "protect/: unifi.ui.com loads Protect's web code from Ubiquiti's "
+    "servers. Setting this to false removes the change again. Needs "
+    "--patch_alarm_picker.");
 ABSL_FLAG(std::string, local_patches, "/data/onvif-recorder/local-patches.json",
     "JSON file with your own find/replace patches to Protect's service.js, "
     "applied after onvif-recorder's own patches whenever it patches "
@@ -509,6 +526,12 @@ static onvif::OnvifListener* g_listener = nullptr;
 // (or during an inter-batch sleep slice).  Read via a pointer stored
 // in EnrichOptions.cancelled -- see the auto_recover block below.
 static std::atomic<bool>     g_recovery_shutdown{false};
+
+// Set when onvif-recorder stops itself so that systemd starts it again (an
+// AI Port pairing change).  main() then exits with kExitRestart, which a
+// unit with Restart=on-failure restarts too.
+static std::atomic<bool>     g_restart_requested{false};
+static constexpr int         kExitRestart = 75;  // EX_TEMPFAIL
 
 // Only async-signal-safe work here: atomic stores.  main() stops the
 // motion poller, healer and background threads once listener.run()
@@ -897,11 +920,15 @@ int main(int argc, char* argv[]) {
   // are shared, to offer its event subscriptions to the PullPoint service.
   // The user's local patches follow.
   const std::string local_patches = absl::GetFlag(FLAGS_local_patches);
+  const bool ai_port_pairing = absl::GetFlag(FLAGS_patch_ai_port_pairing);
   const protect_ui::PatchOptions patch_opts{
       onvif_addressing, /*event_proxy=*/proxy_mode == ep::Mode::kServe,
-      local_patches};
+      local_patches, ai_port_pairing};
   // Latest outcome of the route patch, for /api/event_proxy.
   std::atomic<protect_ui::PatchOutcome> route_patch{
+      protect_ui::PatchOutcome::kNotRun};
+  // Latest outcome of the AI Port pairing patch, for /api/ai_port.
+  std::atomic<protect_ui::PatchOutcome> ai_port_patch{
       protect_ui::PatchOutcome::kNotRun};
   // Latest outcome of the local patches, as JSON for /api/status; empty
   // while none has been applied or none is configured.
@@ -926,6 +953,7 @@ int main(int argc, char* argv[]) {
     protect_ui::PatchReport report;
     auto s = protect_ui::patch_alarm_picker(patch_opts, &report);
     route_patch = report.event_proxy;
+    ai_port_patch = report.ai_port_pairing;
     record_local_patches(report);
     if (s.ok()) {
       LOG(INFO) << "[ui_patch] success";
@@ -1027,6 +1055,12 @@ int main(int argc, char* argv[]) {
         std::lock_guard<std::mutex> lock(local_patches_mu);
         return local_patches_status;
       });
+  admin_server.set_ai_port_patch_fn([patch_protect, ai_port_pairing,
+                                     &ai_port_patch] {
+    return onvif::ai_port_patch_json(patch_protect, ai_port_pairing,
+                                     protect_ui::patch_outcome_name(
+                                         ai_port_patch.load()));
+  });
   const uint16_t admin_port = absl::GetFlag(FLAGS_admin_port);
   const std::string channel_file = absl::GetFlag(FLAGS_channel_file);
   if (admin_server.start(ONVIF_RECORDER_VERSION, channel_file, admin_port,
@@ -1070,11 +1104,12 @@ int main(int argc, char* argv[]) {
     };
     patch_watcher = std::make_unique<protect_ui::PatchWatcher>(
         std::move(specs),
-        [log_port, admin_port, patch_opts, &route_patch,
+        [log_port, admin_port, patch_opts, &route_patch, &ai_port_patch,
          record_local_patches]() {
           protect_ui::PatchReport report;
           auto sp = protect_ui::patch_alarm_picker(patch_opts, &report);
           route_patch = report.event_proxy;
+          ai_port_patch = report.ai_port_pairing;
           record_local_patches(report);
           if (!sp.ok())
             LOG(WARNING) << "[patch_watcher] alarm picker: " << sp.message();
@@ -1330,10 +1365,14 @@ int main(int argc, char* argv[]) {
   // Third-party cameras the recorder subscribes to and writes flags for.
   std::vector<onvif::CameraConfig> managed;
   std::vector<std::string> excluded_ids;
+  // Cameras skipped only because they are paired with an AI Port: the
+  // recorder takes them up again once they are unpaired.
+  std::set<std::string> skipped_paired_ids;
   for (const auto& cam : cameras) {
     if (ai_port_ids.count(cam.id)) {
       LOG(INFO) << "[ai_port] skipping " << cam.ip
                 << " (paired with an AI Port)";
+      if (!is_excluded(cam.mac)) skipped_paired_ids.insert(cam.id);
     } else if (is_excluded(cam.mac)) {
       LOG(INFO) << "[excluded_cameras] skipping "
                 << cam.ip << " mac=" << cam.mac;
@@ -2074,29 +2113,65 @@ int main(int argc, char* argv[]) {
         std::this_thread::sleep_for(std::chrono::seconds(1));
       if (!rescan_running) break;
 
+      // Without the pairing list, wait for the next round rather than
+      // write flags Protect owns.  It is read before the cameras, so a
+      // camera removed in between is not taken for one Protect unpaired.
+      auto paired = unifi::load_ai_port_paired_ids(cam_db);
+      if (!paired.ok()) {
+        LOG(WARNING) << "[rescan] " << paired.status().message();
+        continue;
+      }
       auto reloaded = unifi::load_cameras(cam_db);
       if (!reloaded.ok()) {
         LOG(WARNING) << "[rescan] load_cameras: "
                      << reloaded.status().message();
         continue;
       }
+
+      // A camera the recorder serves that is now paired with an AI Port is
+      // the AI Port's, and a camera skipped as paired that Protect has
+      // unpaired (#67) is the recorder's again.  The listener and the
+      // motion poller can neither drop nor take up a camera while they
+      // run, so restart: start-up sorts the cameras again.
+      {
+        std::set<std::string> served;
+        {
+          std::lock_guard<std::mutex> lk(managed_ids_mu);
+          served = managed_ids;
+        }
+        served.insert(first_party_managed_ids.begin(),
+                      first_party_managed_ids.end());
+        std::set<std::string> present;
+        for (const auto& c : *reloaded) present.insert(c.id);
+        const unifi::AiPortPairingChange change = unifi::ai_port_pairing_change(
+            served, skipped_paired_ids, present, *paired);
+        // A stop asked for while the lists were read wins over a restart.
+        if (change.any() && g_recovery_shutdown.load()) break;
+        if (change.any()) {
+          LOG(ERROR) << "[ai_port] " << change.paired.size()
+                     << " camera(s) onvif-recorder serves are now paired "
+                        "with an AI Port and "
+                     << change.unpaired.size()
+                     << " paired camera(s) are no longer paired; "
+                        "restarting so they are handed over";
+          g_restart_requested = true;
+          ::kill(getpid(), SIGTERM);
+          break;
+        }
+      }
+
       std::vector<onvif::CameraConfig> fresh;
       for (const auto& c : *reloaded)
         if (!known_ids.count(c.id)) fresh.push_back(c);
       if (fresh.empty()) continue;
 
       // A new camera may already be excluded or paired with an AI Port.
-      // Without the pairing list, wait for the next round rather than
-      // write flags Protect owns.
-      auto paired = unifi::load_ai_port_paired_ids(cam_db);
-      if (!paired.ok()) {
-        LOG(WARNING) << "[rescan] " << paired.status().message();
-        continue;
-      }
       std::vector<onvif::CameraConfig> added;
       for (auto& c : fresh) {
         if (paired->count(c.id) || is_excluded(c.mac)) {
           known_ids.insert(c.id);
+          // Taken up once it is unpaired, as a camera skipped at start-up.
+          if (!is_excluded(c.mac)) skipped_paired_ids.insert(c.id);
           LOG(INFO) << "[rescan] skipping " << c.ip
                     << (paired->count(c.id) ? " (paired with an AI Port)"
                                             : " (excluded)");
@@ -2178,5 +2253,5 @@ int main(int argc, char* argv[]) {
   g_listener = nullptr;
   onvif::global_cleanup();
   LOG(INFO) << "Done";
-  return 0;
+  return g_restart_requested ? kExitRestart : 0;
 }

@@ -63,7 +63,8 @@ namespace protect_ui {
 // Patches are selected by matching code shape, not by Protect version:
 // the UI bundle version (swai-7.0.57.js) differs from the package version
 // (7.0.107), and a pattern can survive across many releases.  Checked
-// against Protect 6.2.88, 7.0.88, 7.0.107, 7.1.87, 7.2.105 and 7.3.70.
+// against Protect 6.2.88, 7.0.88, 7.0.107, 7.1.87, 7.2.105 and 7.3.70;
+// the AI Port pairing patch against 7.4.119.
 //
 // `refuse` optionally vets the single occurrence of `original` at `pos`
 // before it is replaced: it returns nullptr to go ahead, or the reason the
@@ -110,6 +111,22 @@ static const Patch kUiPatch3 = {
 static const Patch kUiPatches[] = {
 kUiPatch1a, kUiPatch1b, kUiPatch2, kUiPatch3};
 static constexpr size_t kUiPatchCount = 4;
+
+// AI Port pairing dialog (Protect 7.4, UI bundle 7.4.48), applied with
+// PatchOptions::ai_port_pairing and removed again without it: offer cameras
+// whatever their AI features.  The dialog's selector skips any camera whose
+// featureFlags.smartDetectTypes lists "face" or "licensePlate"
+// (hasAIFeatures), and enable_smart_detect() adds "licensePlate" to every
+// third-party camera so the detections panel shows (#67).  Protect's
+// pairCamera does not check AI features (adoption, lens, capacity and
+// resolution only), so only this selector stood in the way.  First-party
+// cameras with their own face or licence-plate detection are offered too.
+// The pairing dialog runs this code only when Protect is opened at the
+// console's own address: unifi.ui.com loads Protect's web code from
+// Ubiquiti's servers.
+static const Patch kUiPatchAiPortPairing = {
+"let i=!n.hasAIFeatures,l=!n.isPairedWithAiPort",
+"let i=!0/*AIFeatures*/,l=!n.isPairedWithAiPort"};
 
 // --- Backend patches (service.js) ---
 
@@ -697,6 +714,9 @@ static bool has_known_patch(const std::string& content) {
   if (content.find(kInjectedMarker) != std::string::npos) return true;
   for (const Patch& p : kUiPatches) {
     if (content.find(p.replacement) != std::string::npos) return true;
+  }
+  if (content.find(kUiPatchAiPortPairing.replacement) != std::string::npos) {
+    return true;
   }
   for (const Patch& p : kBackendPatches) {
     if (content.find(p.replacement) != std::string::npos) return true;
@@ -1424,6 +1444,92 @@ static LocalPatches read_local_patches(const PatchOptions& opts,
   return loaded;
 }
 
+// Patch the UI bundle at @p path: the frontend patches always, and the AI
+// Port pairing patch with @p opts.ai_port_pairing, taken out again without
+// it.  Sets @p ai_port to what became of that patch in this file (left
+// alone when the file cannot be read).
+// Returns the number of patches applied, or -1 if the file is not readable.
+static int patch_ui_file(
+    const std::string& path, const PatchOptions& opts,
+    const std::unordered_map<std::string, std::string>& md5sums,
+    PatchOutcome* ai_port) {
+  std::vector<Patch> ui(kUiPatches, kUiPatches + kUiPatchCount);
+  std::vector<Patch> removed;
+  if (opts.ai_port_pairing) {
+    ui.push_back(kUiPatchAiPortPairing);
+  } else {
+    removed.push_back(kUiPatchAiPortPairing);
+  }
+  std::vector<PatchOutcome> outcomes(ui.size(), PatchOutcome::kNotRun);
+  std::vector<PatchOutcome> removed_outcomes(removed.size(),
+                                             PatchOutcome::kNotRun);
+  const int n = apply_patches(path, ui.data(), ui.size(), md5sums,
+                              removed.data(), removed.size(), outcomes.data(),
+                              removed_outcomes.data());
+  if (n >= 0) {
+    *ai_port = opts.ai_port_pairing ? outcomes.back() : removed_outcomes[0];
+  }
+  return n;
+}
+
+// The outcome of one optional patch over several files, given its outcome
+// in each: a file where it could not be applied or removed although its
+// code is there (kAmbiguous, kNotRun) comes first, then a change made by
+// this call (kApplied, kRemoved), then a file already as wanted (kAlready,
+// kAbsent).  kNotApplicable only when no file has the code; kNotRun when
+// there are no files.
+static PatchOutcome combine_outcomes(const std::vector<PatchOutcome>& each) {
+  auto rank = [](PatchOutcome o) {
+    switch (o) {
+      case PatchOutcome::kAmbiguous:
+      case PatchOutcome::kNotRun:
+        return 4;
+      case PatchOutcome::kApplied:
+      case PatchOutcome::kRemoved:
+        return 3;
+      case PatchOutcome::kAlready:
+      case PatchOutcome::kAbsent:
+        return 2;
+      case PatchOutcome::kNotApplicable:
+      case PatchOutcome::kInvalid:
+        return 1;
+    }
+    return 0;
+  };
+  PatchOutcome best = PatchOutcome::kNotRun;
+  int best_rank = 0;
+  for (PatchOutcome o : each) {
+    if (rank(o) > best_rank) {
+      best = o;
+      best_rank = rank(o);
+    }
+  }
+  return best;
+}
+
+// Patch every swai*.js and vantage*.js bundle in @p dir with
+// patch_ui_file(), adding the bundles read to @p files_found and the
+// patches applied to @p total.  Returns the AI Port pairing patch's outcome
+// over all the bundles found; one that cannot be read counts as kNotRun.
+static PatchOutcome patch_ui_dir(
+    const char* dir, const PatchOptions& opts,
+    const std::unordered_map<std::string, std::string>& md5sums,
+    int* files_found, int* total) {
+  std::vector<PatchOutcome> ai_port;
+  for (const char* prefix : {"swai", "vantage"}) {
+    for (const auto& path : find_ui_files(dir, prefix)) {
+      PatchOutcome o = PatchOutcome::kNotRun;
+      const int n = patch_ui_file(path, opts, md5sums, &o);
+      ai_port.push_back(o);
+      if (n >= 0) {
+        ++*files_found;
+        *total += n;
+      }
+    }
+  }
+  return combine_outcomes(ai_port);
+}
+
 // Patch the service.js at @p path: the backend scope filter always, the
 // optional patches of @p opts, each of which is taken out again when off,
 // and then the entries of the local patches file.  Earlier texts of the
@@ -1658,15 +1764,10 @@ absl::Status patch_alarm_picker(const PatchOptions& opts,
   int files_found = 0;
 
   // Patch all swai*.js and vantage*.js variants (versioned and unversioned).
-  for (const char* prefix : {"swai", "vantage"}) {
-    for (const auto& path : find_ui_files(kUiDir, prefix)) {
-      int n = apply_patches(path, kUiPatches, kUiPatchCount, md5sums);
-      if (n >= 0) {
-        ++files_found;
-        total += n;
-      }
-    }
-  }
+  rep->ai_port_pairing =
+      patch_ui_dir(kUiDir, opts, md5sums, &files_found, &total);
+  LOG(INFO) << "[ui_patch] UI bundles: ai_port_pairing="
+            << patch_outcome_name(rep->ai_port_pairing);
 
   // Patch service.js (backend scope filter, ONVIF WS-Addressing, event
   // sharing route, local patches).
