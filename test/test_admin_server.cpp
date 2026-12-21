@@ -28,19 +28,25 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <chrono>  // NOLINT(build/c++11)
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <sstream>
 #include <string>
+#include <thread>  // NOLINT(build/c++11)
+#include <utility>
 #include <vector>
 
 #include "absl/flags/flag.h"
 
 #include "admin_server.hpp"
+#include "json_value.hpp"
+#include "protect_user_id_provider.hpp"
 
 // Stand-ins for the binary's flags of the same names, which POST
 // /api/config parses.  coalesce_window_sec precedes the object-type
@@ -266,9 +272,274 @@ static void test_config_rejects_unknown_object_types() {
   ::unlink(channel_path.c_str());
 }
 
+// Protect's aiport.log, in the shape Protect 7.4 writes it (names, MACs,
+// addresses and times made up): only "Connection count exceed" lines
+// count, the latest per camera, oldest first.
+static void test_parse_aiport_unpairs() {
+  const uint64_t now = 1780272000000ULL;  // 2026-06-01T00:00:00Z
+  const std::string log =
+      "2026-05-03T01:00:00.000Z - info: Stream started for Cam A "
+      "[AA0000000001 @ 10.0.0.21]\n"
+      "2026-05-03T01:00:01.000Z - error: Connection count exceed for Cam A "
+      "[AA0000000001 @ 10.0.0.21] connection_exceed\n"
+      "2026-05-04T03:02:01.250Z - error: Connection count exceed for "
+      "Yard [north] [aa:00:00:00:00:02 @ 10.0.0.25] connection_exceed\r\n"
+      "2026-05-05T10:00:00.000Z - error: Connection count exceed for Cam A "
+      "[AA0000000001 @ 10.0.0.21] connection_exceed\n"
+      "garbage - error: Connection count exceed for X "
+      "[AA0000000003 @ h] connection_exceed\n"
+      "2026-05-06T00:00:00.000Z - error: Connection count exceed for Y "
+      "[NOTAMAC @ h] connection_exceed\n"
+      "2026-05-06T00:00:00.000Z - error: Mixed device type for Z "
+      "[AA0000000004 @ h] mixed_device_type\n"
+      "2099-01-01T00:00:00.000Z - error: Connection count exceed for Cam A "
+      "[AA0000000001 @ 10.0.0.21] connection_exceed\n"
+      "2026-06-01T00:30:00.000Z - error: Connection count exceed for Cam A "
+      "[AA0000000001 @ 10.0.0.21] connection_exceed\n"
+      "2026-05-07T00:00:00.000Z - error: Connection count exceed for no "
+      "brackets connection_exceed";
+  const auto u = onvif::parse_aiport_unpairs(log, now);
+  check(u.size() == 2, "unpairs: two cameras");
+  if (u.size() != 2) return;
+  check(u[0].mac == "AA0000000002" && u[0].name == "Yard [north]" &&
+            u[0].time == "2026-05-04T03:02:01.250Z" &&
+            u[0].time_ms == 1777863721250ULL,
+        "unpairs: name with brackets, MAC normalised, CR dropped");
+  check(u[1].mac == "AA0000000001" && u[1].name == "Cam A" &&
+            u[1].time_ms == 1777975200000ULL,
+        "unpairs: the latest line per camera, later lines ignored");
+
+  const auto off = onvif::parse_aiport_unpairs(
+      "2026-05-04T05:02:01.250+02:00 - error: Connection count exceed for "
+      "Cam [AA0000000005 @ h] connection_exceed\n", now);
+  check(off.size() == 1 && off[0].time_ms == 1777863721250ULL,
+        "unpairs: time with a UTC offset");
+  check(onvif::parse_aiport_unpairs("", now).empty(), "unpairs: empty log");
+}
+
+// GET /api/ai_port's body from Protect's /api/aiports answer (the shape
+// Protect 7.4.119 serves, values made up), the database's paired cameras
+// and the log's lines.
+static void test_ai_port_json() {
+  const std::string patch = onvif::ai_port_patch_json(true, true, "applied");
+  check(patch == "{\"patching\":true,\"enabled\":true,\"outcome\":\"applied\"}",
+        "ai_port: patch object");
+  const uint64_t now = 1780272000000ULL;  // 2026-06-01T00:00:00Z
+  const uint64_t day = 24ULL * 3600 * 1000;
+  onvif::AiPortView view;
+  view.patch_json = patch;
+  view.aiports_status = 200;
+  view.aiports_body =
+      "[{\"id\":\"p1\",\"name\":\"Port \\\"1\\\"\",\"type\":\"UVC AI Port\","
+      "\"marketName\":\"AI Port\",\"maxCameraCapacity\":1,"
+      "\"cameraUtilization\":0.8999999999999999,\"cameraCapacity\":"
+      "{\"state\":\"inconsistent\",\"qualities\":[{\"type\":\"HD\","
+      "\"count\":3,\"fraction\":0.8999999999999999}]},"
+      "\"pairedCameras\":[\"c1\",\"c2\",7],\"state\":\"CONNECTED\","
+      "\"isAdopted\":true},"
+      "{\"id\":\"p2\",\"name\":null,\"marketName\":\"AI Port Pro\","
+      "\"pairedCameras\":[]}]";
+  view.paired_known = true;
+  view.paired = {{"c1", "Cam One", "AA0000000001", true},
+                 {"c2", "Cam Two", "aa:00:00:00:00:02", false}};
+  view.points = {{"c1", 0.3}};
+  view.unpairs = {
+      {"2026-04-01T00:00:00.000Z", now - 61 * day, "Old", "AA0000000004"},
+      {"2026-05-21T00:00:00.000Z", now - 11 * day, "Cam Two", "AA0000000002"},
+      {"2026-05-26T00:00:00.000Z", now - 6 * day, "Gate", "AA0000000003"}};
+  view.now_ms = now;
+  onvif::json::Value v;
+  check(onvif::json::parse(onvif::ai_port_json(view), &v),
+        "ai_port: body is JSON");
+  check(v.find({"patch", "outcome"}) != nullptr &&
+            v.find({"patch", "outcome"})->is_string("applied"),
+        "ai_port: patch carried");
+  check(v.member("protect_api") != nullptr && v.member("protect_api")->is_true() &&
+            v.member("protect_api_status")->number == 200,
+        "ai_port: Protect's API answered");
+  const onvif::json::Value* ports = v.member("ai_ports");
+  check(ports != nullptr && ports->items.size() == 2, "ai_port: two AI Ports");
+  if (ports != nullptr && ports->items.size() == 2) {
+    const onvif::json::Value& p = ports->items[0];
+    check(p.member("name")->is_string("Port \"1\"") &&
+              p.member("state")->is_string("CONNECTED"),
+          "ai_port: name and state");
+    check(p.member("max_points")->number == 1 &&
+              p.member("used_points")->number == 0.9,
+          "ai_port: capacity rounded to two decimals");
+    check(p.member("camera_ids")->items.size() == 2,
+          "ai_port: paired camera ids, non-strings skipped");
+    const onvif::json::Value& q = ports->items[1];
+    check(q.member("name")->is_string("AI Port Pro") &&
+              q.member("max_points")->type == onvif::json::Value::Type::kNull &&
+              q.member("used_points")->type == onvif::json::Value::Type::kNull,
+          "ai_port: market name when unnamed, unknown capacity is null");
+  }
+  check(v.member("paired_known")->is_true(), "ai_port: pairing known");
+  const onvif::json::Value* cams = v.member("paired");
+  check(cams != nullptr && cams->items.size() == 2, "ai_port: two paired");
+  if (cams != nullptr && cams->items.size() == 2) {
+    check(cams->items[0].member("points")->number == 0.3 &&
+              cams->items[0].member("third_party")->is_true(),
+          "ai_port: points from Protect's API");
+    check(cams->items[1].member("points")->type ==
+                  onvif::json::Value::Type::kNull &&
+              cams->items[1].member("third_party")->is_false(),
+          "ai_port: unknown points are null");
+  }
+  const onvif::json::Value* un = v.member("unpaired_by_protect");
+  check(un != nullptr && un->items.size() == 1 &&
+            un->items[0].member("mac")->is_string("AA0000000003"),
+        "ai_port: only recent unpairs of cameras not paired now");
+
+  // The database did not answer: no camera can be said to be unpaired.
+  onvif::AiPortView no_db = view;
+  no_db.paired_known = false;
+  no_db.paired.clear();
+  check(onvif::json::parse(onvif::ai_port_json(no_db), &v) &&
+            v.member("paired_known")->is_false() &&
+            v.member("unpaired_by_protect")->items.empty(),
+        "ai_port: database down, no unpair warnings");
+
+  // Protect's API did not answer, or answered something else.
+  onvif::AiPortView down = view;
+  down.aiports_status = 0;
+  down.aiports_body.clear();
+  check(onvif::json::parse(onvif::ai_port_json(down), &v) &&
+            v.member("protect_api")->is_false() &&
+            v.member("protect_api_status")->number == 0 &&
+            v.member("ai_ports")->items.empty() &&
+            v.member("paired")->items.size() == 2,
+        "ai_port: Protect's API down, database list still shown");
+  onvif::AiPortView missing = view;
+  missing.aiports_status = 404;
+  missing.aiports_body.clear();
+  check(onvif::json::parse(onvif::ai_port_json(missing), &v) &&
+            v.member("protect_api")->is_false() &&
+            v.member("protect_api_status")->number == 404,
+        "ai_port: HTTP status passed on");
+  onvif::AiPortView junk = view;
+  junk.aiports_body = "<html>";
+  check(onvif::json::parse(onvif::ai_port_json(junk), &v) &&
+            v.member("protect_api")->is_false(),
+        "ai_port: an answer that is not a JSON array");
+}
+
+// A one-connection stand-in for Protect's local API on 127.0.0.1: it reads
+// the request, then answers @p reply after @p delay_ms, or holds the
+// connection until the client gives up when @p reply is empty.
+class FakeProtect {
+ public:
+  FakeProtect(std::string reply, int delay_ms)
+      : reply_(std::move(reply)), delay_ms_(delay_ms) {
+    fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t len = sizeof(addr);
+    ::bind(fd_, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr));
+    ::listen(fd_, 1);
+    ::getsockname(fd_, reinterpret_cast<struct sockaddr*>(&addr), &len);
+    port_ = ntohs(addr.sin_port);
+    thread_ = std::thread([this] { serve(); });
+  }
+  ~FakeProtect() {
+    ::shutdown(fd_, SHUT_RDWR);
+    thread_.join();
+    ::close(fd_);
+  }
+  std::string url() const {
+    return "http://127.0.0.1:" + std::to_string(port_);
+  }
+
+ private:
+  void serve() {
+    const int c = ::accept(fd_, nullptr, nullptr);
+    if (c < 0) return;
+    char buf[4096];
+    ::recv(c, buf, sizeof(buf), 0);
+    if (reply_.empty()) {
+      while (::recv(c, buf, sizeof(buf), 0) > 0) {
+      }
+    } else {
+      std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms_));
+      size_t off = 0;
+      while (off < reply_.size()) {
+        const ssize_t n = ::send(c, reply_.data() + off, reply_.size() - off,
+                                 MSG_NOSIGNAL);
+        if (n <= 0) break;
+        off += static_cast<size_t>(n);
+      }
+    }
+    ::close(c);
+  }
+  std::string reply_;
+  int delay_ms_;
+  int fd_ = -1;
+  uint16_t port_ = 0;
+  std::thread thread_;
+};
+
+static std::string http_ok(const std::string& body) {
+  return "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+         "Content-Length: " + std::to_string(body.size()) +
+         "\r\nConnection: close\r\n\r\n" + body;
+}
+
+// GET /api/ai_port against a Protect that answers, stalls, or answers too
+// much: the admin server gives Protect's API at most 4 s in all and reads
+// at most 2 MiB.
+static void test_ai_port_protect_limits() {
+  onvif::ProtectUserIdProvider user("test-user",
+                                    temp_dir() + "/admin_ai_port_user_id");
+  struct Case {
+    const char* name;
+    std::string reply;
+    int delay_ms;
+    long want_status;  // NOLINT(runtime/int)
+  };
+  const std::string big = "[" + std::string(3 * 1024 * 1024, ' ') + "]";
+  const std::string near_cap = "[" + std::string(2 * 1024 * 1024 - 100, ' ') + "]";
+  const Case cases[] = {
+      {"answers", http_ok("[]"), 0, 200},
+      {"answers just under 2 MiB", http_ok(near_cap), 0, 200},
+      {"stalls", "", 0, 0},
+      {"answers late", http_ok("[]"), 6000, 0},
+      {"answers too much", http_ok(big), 0, 0},
+  };
+  for (const Case& c : cases) {
+    FakeProtect protect(c.reply, c.delay_ms);
+    onvif::AdminServer server;
+    if (!server.start("9.9.9-test", "", 0, "/nonexistent/config.json",
+                      unifi::DbConfig{}, protect.url(), &user)) {
+      check(false, "ai_port limits: server starts");
+      return;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    const std::string body = http_body(http_get(server.port(), "/api/ai_port"));
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - t0)
+                        .count();
+    server.stop();
+    onvif::json::Value v;
+    const bool ok = onvif::json::parse(body, &v) &&
+                    v.member("protect_api_status") != nullptr &&
+                    v.member("protect_api_status")->number == c.want_status;
+    if (!ok) std::cerr << "ai_port limits (" << c.name << "): " << body << '\n';
+    check(ok, "ai_port limits: Protect's answer status");
+    if (ms >= 5500) {
+      std::cerr << "ai_port limits (" << c.name << "): " << ms << " ms\n";
+    }
+    check(ms < 5500, "ai_port limits: within the time budget");
+  }
+}
+
 int main() {
   test_camera_health_event_proxy();
   test_config_rejects_unknown_object_types();
+  test_parse_aiport_unpairs();
+  test_ai_port_json();
+  test_ai_port_protect_limits();
 
   // Set up a channel file so /api/status has something to read.
   const std::string channel_path = temp_dir() + "/admin_server_test_channel";
@@ -278,6 +549,9 @@ int main() {
   }
 
   onvif::AdminServer server;
+  server.set_ai_port_patch_fn([] {
+    return onvif::ai_port_patch_json(true, false, "removed");
+  });
   const bool started = server.start("9.9.9-test", channel_path, 0);
   check(started, "server starts on ephemeral port");
   if (!started) {
@@ -301,6 +575,22 @@ int main() {
           "GET / advertises text/html");
     check(resp.find("<title>onvif-recorder admin</title>") != std::string::npos,
           "GET / body contains admin title");
+  }
+
+  // GET /api/ai_port: the patch state from the provider; no Protect API
+  // and no database here.
+  {
+    const std::string resp = http_get(port, "/api/ai_port");
+    check(resp.find("HTTP/1.1 200") != std::string::npos,
+          "GET /api/ai_port returns 200");
+    onvif::json::Value v;
+    check(onvif::json::parse(http_body(resp), &v) &&
+              v.find({"patch", "outcome"}) != nullptr &&
+              v.find({"patch", "outcome"})->is_string("removed") &&
+              v.member("protect_api")->is_false(),
+          "GET /api/ai_port reports the patch state");
+    check(http_get(port, "/").find("id=\"aiport-patch\"") != std::string::npos,
+          "admin page has the AI Port card");
   }
 
   // GET /api/status should return JSON with the version and channel.

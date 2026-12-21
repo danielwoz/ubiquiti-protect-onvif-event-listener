@@ -1027,6 +1027,51 @@ absl::StatusOr<std::set<std::string>> load_ai_port_paired_ids(
   return query_ai_port_paired_ids(pg.conn);
 }
 
+AiPortPairingChange ai_port_pairing_change(
+    const std::set<std::string>& served, const std::set<std::string>& skipped,
+    const std::set<std::string>& present,
+    const std::set<std::string>& paired_now) {
+  AiPortPairingChange change;
+  for (const std::string& id : served) {
+    if (paired_now.count(id)) change.paired.push_back(id);
+  }
+  for (const std::string& id : skipped) {
+    if (present.count(id) && !paired_now.count(id)) {
+      change.unpaired.push_back(id);
+    }
+  }
+  return change;
+}
+
+absl::StatusOr<std::vector<AiPortPairedCamera>> load_ai_port_paired_cameras(
+    const DbConfig& db) {
+  PgConn pg(db);
+  if (!pg.ok()) {
+    return absl::InternalError("unifi::load_ai_port_paired_cameras: " +
+                               pg.error());
+  }
+  PGresult* res = onvif::pg::ExecWithTimeout(pg.conn, 10'000,
+      "SELECT id, name, mac, \"isThirdPartyCamera\" FROM cameras c "
+      "WHERE (to_jsonb(c)->>'isPairedWithAiPort') = 'true' "
+      "ORDER BY name");
+  if (PQresultStatus(res) != PGRES_TUPLES_OK) {
+    const std::string err = PQresultErrorMessage(res);
+    PQclear(res);
+    return absl::InternalError("AI Port paired cameras query: " + err);
+  }
+  std::vector<AiPortPairedCamera> out;
+  for (int i = 0; i < PQntuples(res); ++i) {
+    AiPortPairedCamera c;
+    c.id = PQgetvalue(res, i, 0);
+    c.name = PQgetisnull(res, i, 1) ? "" : PQgetvalue(res, i, 1);
+    c.mac = PQgetisnull(res, i, 2) ? "" : PQgetvalue(res, i, 2);
+    c.is_third_party = std::string(PQgetvalue(res, i, 3)) == "t";
+    out.push_back(std::move(c));
+  }
+  PQclear(res);
+  return out;
+}
+
 absl::StatusOr<std::vector<std::string>> clear_license_plate_marker(
     const std::vector<std::string>& camera_ids,
     const DbConfig& db,

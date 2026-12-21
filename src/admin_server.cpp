@@ -29,10 +29,13 @@ typedef int MHD_Result;
 #include <unistd.h>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>  // NOLINT(build/c++11)
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <functional>
 #include <map>
@@ -41,6 +44,7 @@ typedef int MHD_Result;
 #include <set>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -53,6 +57,7 @@ typedef int MHD_Result;
 #include "contention_profiler.hpp"
 #include "cpu_profiler.hpp"
 #include "dump_sanitizer.hpp"
+#include "json_value.hpp"
 #include "listener_status.hpp"
 #include "log_ring.hpp"
 #include "onvif_listener.hpp"
@@ -135,7 +140,7 @@ line-height:14px;cursor:help;margin-left:4px;vertical-align:middle}
 <th style="padding:4px 6px"></th>
 <th style="padding:4px 6px">Via Protect<span class="help" title="Route thumbnail fetches through Protect's own /api/cameras/&lt;id&gt;/snapshot endpoint instead of hitting the camera's own HTTP snapshot server directly. Useful for cheap third-party cameras whose HTTP snapshot endpoint chokes or returns black frames while RTSP is streaming -- Protect is already decoding the stream, so we just grab a frame from that decode. Tradeoff: the frame is Protect's currently-decoded one, so there is 200-500 ms of slop vs the exact ONVIF-event moment. Third-party cameras only.">?</span></th>
 <th style="padding:4px 6px">Skip TLS verify<span class="help" title="Tick to skip TLS certificate verification on this camera's HTTPS snapshot fetches. Needed when the camera serves its snapshot endpoint with a self-signed certificate: the fetch otherwise fails before any request is sent, so detection thumbnails are missing. Only the thumbnail snapshot request is affected; ONVIF event traffic keeps verifying certificates. Third-party cameras only. Saved as camera_snapshot_insecure_tls (ticked = verification skipped).">?</span></th>
-<th style="padding:4px 6px" title="Untick to skip this camera entirely (no ONVIF subscription for third-party, no motion polling for first-party). Useful when another integration (e.g. a UniFi AI Port) is already handling the same physical camera and would otherwise produce duplicate events. Untick a third-party camera to make it pairable with an AI Port; it appears in Protect's pairing list after Protect restarts. Saved as excluded_cameras (issue #42).">Enabled</th>
+<th style="padding:4px 6px" title="Untick to skip this camera entirely (no ONVIF subscription for third-party, no motion polling for first-party). Useful when another integration (e.g. a UniFi AI Port) is already handling the same physical camera and would otherwise produce duplicate events. With the AI Port card's pairing patch on, Protect's pairing list at the console's own address already shows third-party cameras; otherwise untick one to make it pairable with an AI Port, and it appears in the list after Protect restarts. Saved as excluded_cameras (issue #42).">Enabled</th>
 <th style="padding:4px 6px">Share with Protect<span class="help" title="Protect gets this camera's motion events through onvif-recorder, so the camera has just one event subscriber. Use it for cameras that allow only one (some PTZs), where Protect and onvif-recorder otherwise keep taking that one slot from each other and both miss events. Turning on the first camera, or off the last one, restarts Protect about five minutes later. If onvif-recorder isn't running, Protect goes back to the camera by itself. Third-party cameras only. Saved as protect_event_proxy_cameras.">?</span></th>
 </tr></thead>
 <tbody id="camhealth-body"><tr><td colspan="10">Loading…</td></tr></tbody></table>
@@ -154,6 +159,22 @@ line-height:14px;cursor:help;margin-left:4px;vertical-align:middle}
           style="padding:4px 12px;font-size:12px">Save sharing changes</button>
   <span id="save-share-msg" style="font-size:12px;color:#9aa0a6"></span>
 </div></div>
+
+<div class="card"><h2>AI Port
+<span class="help" title="A UniFi AI Port adds Protect's own person, vehicle, face and licence-plate detection to cameras paired with it. onvif-recorder leaves paired cameras to the AI Port: it does not subscribe to their events. When a camera it serves is paired, or a paired third-party camera is unpaired, while onvif-recorder runs, it restarts itself within about a minute to hand the camera over.">?</span></h2>
+<div class="row"><label>List onvif-recorder's cameras in Protect's AI Port pairing dialog
+<span class="help" title="onvif-recorder marks the third-party cameras it manages as licence-plate capable, so Protect shows their detections panel. Protect 7.4's pairing dialog hides every camera with face or licence-plate detection, so it hid them all. With this on, onvif-recorder patches the dialog to list cameras whatever their AI features. UniFi cameras with their own face or licence-plate detection are listed too, and while an AI Port has no cameras paired, Protect's camera panel suggests pairing them as well. Changing it restarts onvif-recorder; reload Protect in the browser afterwards. Saved as patch_ai_port_pairing.">?</span></label>
+<select id="aiport-patch" onchange="aiPortEdited=true"><option value="true">On</option><option value="false">Off</option></select>
+<button onclick="setAiPortPatch()">Apply</button></div>
+<div id="aiport-patch-state" style="font-size:12px;color:#9aa0a6;margin:4px 0 8px 0"></div>
+<div id="aiport-body" style="font-size:13px">Loading…</div>
+<div id="aiport-unpairs" style="display:none;margin-top:8px;font-size:12px;color:#f0c674"></div>
+<p style="font-size:12px;color:#9aa0a6;margin:10px 0 0 0">Add or remove AI Port cameras
+only from the console's own address, <a id="aiport-local" href="/protect/" style="color:#8be9fd">/protect/</a>.
+unifi.ui.com loads Protect's web code from Ubiquiti's servers, where this patch does not apply,
+so its pairing list leaves these cameras out. Pairings saved at the console's address show
+everywhere.</p>
+<div class="msg" id="aiport-msg"></div></div>
 
 <div class="card"><h2>Database load
 <span class="help" title="Wall-clock time for every SQL round-trip the recorder issues to Protect's Postgres, aggregated per query shape (first ~60 chars of SQL, whitespace-normalised, so calls with different bound params bucket together). Sorted by total time contributed. Timeouts count the number of round-trips that hit their per-query budget without a result. Reset the counters with the button to compare before/after a config change.">?</span></h2>
@@ -375,6 +396,7 @@ function renderConfigForm(entries){
     if (e.name === 'camera_snapshot_insecure_tls') continue; // rendered as TLS tickboxes on the Camera Health card
     if (e.name === 'excluded_cameras') continue;              // rendered as Enabled tickboxes on the Camera Health card
     if (e.name === 'protect_event_proxy_cameras') continue;   // rendered as Share with Protect tickboxes on the Camera Health card
+    if (e.name === 'patch_ai_port_pairing') continue;         // rendered on the AI Port card
     if (e.group !== lastGroup){
       html += `<div class="cfg-section">${e.group}</div>`;
       lastGroup = e.group;
@@ -444,6 +466,7 @@ async function saveConfig(){
     if (e.name === 'camera_snapshot_insecure_tls') continue; // saved by the TLS tickbox flow
     if (e.name === 'excluded_cameras') continue;              // saved by the Enabled tickbox flow
     if (e.name === 'protect_event_proxy_cameras') continue;   // saved by the Share with Protect tickbox flow
+    if (e.name === 'patch_ai_port_pairing') continue;         // saved by the AI Port card
     const el = document.getElementById('cfg-' + e.name);
     if (el) values[e.name] = el.value || '';
   }
@@ -921,15 +944,143 @@ async function loadRecentEvents(){
   }
 }
 
+// --- AI Port card ---
+// What the pairing patch's state means for the person reading the card.
+function aiPortPatchText(p){
+  if (!p.patching)
+    return "Off: onvif-recorder does not patch Protect's files (patch_alarm_picker is off). "
+         + 'A pairing patch an earlier run applied stays until Protect is updated.';
+  const o = p.outcome;
+  if (!p.enabled) {
+    if (o === 'ambiguous' || o === 'not_run')
+      return "Off, but the patch could not be taken out of every Protect web file.";
+    return 'Off: the pairing dialog hides the cameras onvif-recorder manages. '
+         + 'Untick a camera under Enabled on the Camera health card to make it pairable.';
+  }
+  if (o === 'applied' || o === 'already')
+    return "On: the pairing dialog lists the cameras onvif-recorder manages.";
+  if (o === 'not_applicable')
+    return "On, but this Protect version's pairing dialog is different, so it is not "
+         + 'patched. Untick a camera under Enabled on the Camera health card to make it pairable.';
+  if (o === 'ambiguous')
+    return "On, but the pairing dialog's code was found more than once, so it is not patched.";
+  return 'On, not applied yet (Protect files not found or not writable).';
+}
+function fmtPoints(v){ return v === null || v === undefined ? '?' : String(v); }
+// Whether the user changed the On/Off select and has not applied it yet;
+// until then the select keeps their choice.
+let aiPortEdited = false;
+function renderAiPort(j){
+  const sel = document.getElementById('aiport-patch');
+  if (sel && !aiPortEdited)
+    sel.value = j.patch && j.patch.enabled ? 'true' : 'false';
+  document.getElementById('aiport-patch-state').textContent =
+      aiPortPatchText(j.patch || {});
+  const link = document.getElementById('aiport-local');
+  if (link) {
+    link.href = location.origin + '/protect/';
+    link.textContent = location.origin + '/protect/';
+  }
+  const ports = j.ai_ports || [];
+  const paired = j.paired || [];
+  const byId = new Map(paired.map(c => [c.id, c]));
+  const camLine = c => '<div style="padding-left:12px;color:#c6c9cc">'
+      + escHtml(c.name || c.id) + (c.third_party ? '' : ' <span style="color:#7a8190">(UniFi)</span>')
+      + ' <span style="color:#7a8190">' + fmtPoints(c.points) + ' point(s)</span></div>';
+  let html = '';
+  const note = t => '<div style="color:#9aa0a6;font-size:12px">' + t + '</div>';
+  if (!j.protect_api) {
+    const st = Number(j.protect_api_status) || 0;
+    html += note(st === 0
+        ? "Protect's API did not answer, so the AI Ports and their capacity are unknown."
+        : "Protect's API answered HTTP " + st + ' for its AI Ports'
+          + (st === 404 ? ' (this Protect version may not support AI Ports)' : '')
+          + ', so the AI Ports and their capacity are unknown.');
+  }
+  if (j.paired_known === false)
+    html += note("Protect's database did not answer, so the paired cameras, and the "
+               + 'cameras Protect unpaired by itself, are unknown.');
+  for (const p of ports) {
+    const cap = p.used_points !== null && p.max_points !== null
+        ? `${fmtPoints(p.used_points)} of ${fmtPoints(p.max_points)} capacity point(s) in use`
+        : 'capacity unknown';
+    const state = p.state ? ` <span class="pill ${p.state === 'CONNECTED' ? 'green' : 'grey'}">`
+                            + escHtml(p.state.toLowerCase()) + '</span>' : '';
+    html += `<div style="margin:6px 0 2px 0"><b>${escHtml(p.name || 'AI Port')}</b>${state}`
+          + ` <span style="color:#9aa0a6">${cap}</span></div>`;
+    const ids = p.camera_ids || [];
+    if (!ids.length) html += '<div style="padding-left:12px;color:#7a8190">No cameras paired.</div>';
+    for (const id of ids) html += camLine(byId.get(id) || {id: id, name: id, third_party: true, points: null});
+  }
+  const listed = new Set(ports.flatMap(p => p.camera_ids || []));
+  const rest = paired.filter(c => !listed.has(c.id));
+  if (rest.length) {
+    html += '<div style="margin:6px 0 2px 0">Paired with an AI Port:</div>';
+    for (const c of rest) html += camLine(c);
+  }
+  if (j.protect_api && !ports.length && !rest.length)
+    html += '<div style="color:#7a8190">No AI Port in Protect.</div>';
+  document.getElementById('aiport-body').innerHTML = html;
+  const un = j.unpaired_by_protect || [];
+  const unEl = document.getElementById('aiport-unpairs');
+  unEl.innerHTML = un.map(u => '&#9888; Protect unpaired <b>' + escHtml(u.name || u.mac)
+      + '</b> by itself on ' + escHtml(new Date(u.time_ms).toLocaleString())
+      + ": the AI Port refused its stream (connection_exceed in Protect's aiport.log), and "
+      + 'Protect logs no unpairing for that. If it should be paired, pair it again from '
+      + 'the address below.').join('<br>');
+  unEl.style.display = un.length ? 'block' : 'none';
+}
+async function loadAiPort(){
+  try {
+    const r = captureCsrf(await fetch('api/ai_port'));
+    if (!r.ok) throw new Error('http ' + r.status);
+    renderAiPort(await r.json());
+  } catch (e) {
+    document.getElementById('aiport-body').textContent = 'Failed to load the AI Port status.';
+  }
+}
+async function setAiPortPatch(){
+  const v = document.getElementById('aiport-patch').value;
+  const sp = document.getElementById('spinner');
+  document.getElementById('spinner-text').textContent =
+      'Saving the AI Port setting and restarting service…';
+  sp.classList.add('on');
+  try {
+    let r;
+    try {
+      r = await post('api/config', { patch_ai_port_pairing: v });
+    } catch (e) {
+      msg('aiport-msg', 'onvif-recorder did not answer, so the setting may not have been '
+                      + 'saved. Reload this page to check.', false);
+      return;
+    }
+    if (!r.ok) { msg('aiport-msg', r.text, false); return; }
+    try {
+      await waitForRestart();
+    } catch (e) {
+      msg('aiport-msg', 'Saved, but onvif-recorder did not come back within 30 seconds. '
+                      + 'Reload this page.', false);
+      return;
+    }
+    aiPortEdited = false;
+    await loadAiPort();
+    msg('aiport-msg', 'Saved. Reload Protect at the address above to see the change.', true);
+  } finally {
+    sp.classList.remove('on');
+  }
+}
+
 fetchStatus();
 loadFirstPartyCameras();
 loadConfig();
 loadCameraHealth();
+loadAiPort();
 loadRecentEvents();
 loadPgStats();
 loadRecentErrors();
 setInterval(fetchStatus, 30000);
 setInterval(loadCameraHealth, 30000);
+setInterval(loadAiPort, 60000);
 setInterval(loadRecentEvents, 30000);
 setInterval(loadPgStats, 15000);
 setInterval(loadRecentErrors, 15000);
@@ -1049,19 +1200,27 @@ std::string read_file(const std::string& path) {
   return ss.str();
 }
 
-// One-shot GET of the Protect thumbnail.  Returns (http_code, body).
-// http_code == 0 indicates a curl-level failure.
-struct ProtectThumbResult {
+// One-shot GET of @p path (e.g. "/api/aiports") from Protect's local API
+// at @p protect_url, given at most @p timeout_ms.  Returns (http_code,
+// body); the body only on 200.  http_code == 0 indicates a curl-level
+// failure, including a body longer than @p max_bytes (0: no limit).
+struct ProtectGetResult {
   long code;  // NOLINT(runtime/int)
   std::string body;
 };
-ProtectThumbResult perform_protect_thumb_get(const std::string& protect_url,
-                                              const std::string& user_id,
-                                              const std::string& thumb_id) {
-  ProtectThumbResult out{0, {}};
-  if (protect_url.empty() || user_id.empty()) return out;
-  std::string url = protect_url + "/api/thumbnails/" + thumb_id;
-  std::string buf;
+struct BoundedBody {
+  std::string data;
+  size_t max_bytes;
+};
+ProtectGetResult perform_protect_get(const std::string& protect_url,
+                                     const std::string& user_id,
+                                     const std::string& path,
+                                     long timeout_ms,  // NOLINT(runtime/int)
+                                     size_t max_bytes) {
+  ProtectGetResult out{0, {}};
+  if (protect_url.empty() || user_id.empty() || timeout_ms <= 0) return out;
+  std::string url = protect_url + path;
+  BoundedBody buf{{}, max_bytes};
   CURL* curl = curl_easy_init();
   if (!curl) return out;
   struct curl_slist* hdrs = nullptr;
@@ -1070,11 +1229,16 @@ ProtectThumbResult perform_protect_thumb_get(const std::string& protect_url,
   hdrs = curl_slist_append(hdrs, "X-Source: unifi-os");
   curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
   curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
-  curl_easy_setopt(curl, CURLOPT_TIMEOUT, 5L);  // NOLINT(runtime/int)
+  curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, timeout_ms);
   curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);  // NOLINT(runtime/int)
   curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION,
       +[](char* p, size_t s, size_t n, void* ud) -> size_t {
-        static_cast<std::string*>(ud)->append(p, s * n);
+        auto* b = static_cast<BoundedBody*>(ud);
+        // Returning less than given makes curl stop with a write error.
+        if (b->max_bytes != 0 && b->data.size() + s * n > b->max_bytes) {
+          return 0;
+        }
+        b->data.append(p, s * n);
         return s * n;
       });
   curl_easy_setopt(curl, CURLOPT_WRITEDATA, &buf);
@@ -1084,30 +1248,47 @@ ProtectThumbResult perform_protect_thumb_get(const std::string& protect_url,
   }
   curl_slist_free_all(hdrs);
   curl_easy_cleanup(curl);
-  if (out.code == 200) out.body = std::move(buf);
+  if (out.code == 200) out.body = std::move(buf.data);
   return out;
 }
 
-// GET <protect_url>/api/thumbnails/<id> with X-UserId auth.  Returns the
-// JPEG bytes on 200, or an empty string on any error / non-200.  Used to
-// proxy MSR-stored thumbnails (whose IDs are length != 24 and live as
-// native UBV files served by the Protect msp media server) into the
-// admin UI's <img src="api/thumbnail?id=..."> path.
-//
+// GET <protect_url><path> with X-UserId auth, as perform_protect_get().
 // On observed 401, asks the provider to refresh the user_id and retries
-// once with the new value.
+// once with the new value, within the same @p timeout_ms.
+ProtectGetResult fetch_protect(const std::string& protect_url,
+                               onvif::ProtectUserIdProvider* provider,
+                               const std::string& path,
+                               long timeout_ms,  // NOLINT(runtime/int)
+                               size_t max_bytes) {
+  if (!provider) return {0, {}};
+  const auto start = std::chrono::steady_clock::now();
+  ProtectGetResult r = perform_protect_get(protect_url, provider->current(),
+                                           path, timeout_ms, max_bytes);
+  if (r.code == 401 && provider->try_refresh()) {
+    LOG(INFO) << "[admin_server] retrying Protect GET " << path
+              << " after user_id refresh";
+    const long left =  // NOLINT(runtime/int)
+        timeout_ms - static_cast<long>(  // NOLINT(runtime/int)
+                         std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - start)
+                             .count());
+    r = perform_protect_get(protect_url, provider->current(), path, left,
+                            max_bytes);
+  }
+  return r;
+}
+
+// GET <protect_url>/api/thumbnails/<id>: the JPEG bytes, or an empty string
+// on any error.  Used to proxy MSR-stored thumbnails (whose IDs are length
+// != 24 and live as native UBV files served by the Protect msp media
+// server) into the admin UI's <img src="api/thumbnail?id=..."> path.
 std::string fetch_protect_thumbnail(
     const std::string& protect_url,
     onvif::ProtectUserIdProvider* provider,
     const std::string& thumb_id) {
-  if (!provider) return {};
-  ProtectThumbResult r = perform_protect_thumb_get(
-      protect_url, provider->current(), thumb_id);
-  if (r.code == 401 && provider->try_refresh()) {
-    LOG(INFO) << "[admin_server] retrying thumbnail GET after user_id refresh";
-    r = perform_protect_thumb_get(protect_url, provider->current(), thumb_id);
-  }
-  return r.body;
+  return fetch_protect(protect_url, provider, "/api/thumbnails/" + thumb_id,
+                       5000, 0)
+      .body;
 }
 
 // Write a string atomically to a file: write to .tmp, rename.
@@ -1209,6 +1390,8 @@ struct Ctx {
   std::function<std::string()> event_proxy_status;
   // JSON for "local_patches" in /api/status; empty leaves it out.
   std::function<std::string()> local_patches_status;
+  // JSON for "patch" in /api/ai_port; empty reports the patch as not run.
+  std::function<std::string()> ai_port_patch;
 };
 
 // Build a JSON response body for GET /api/status.
@@ -1583,7 +1766,327 @@ std::string camera_health_json(const std::vector<unifi::CameraHealth>& rows,
   return j;
 }
 
+// ---------------------------------------------------------------
+// AI Port card (GET /api/ai_port)
+// ---------------------------------------------------------------
+
+std::string ai_port_patch_json(bool patching, bool enabled,
+                               const std::string& outcome) {
+  return std::string("{\"patching\":") + (patching ? "true" : "false") +
+         ",\"enabled\":" + (enabled ? "true" : "false") + ",\"outcome\":\"" +
+         json_escape(outcome) + "\"}";
+}
+
 namespace {
+
+// Upper case without ':', '-' or spaces, as the cameras table stores MACs.
+std::string normalize_mac(std::string_view s) {
+  std::string out;
+  for (char c : s) {
+    if (c == ':' || c == '-' || c == ' ') continue;
+    out += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+  }
+  return out;
+}
+
+bool is_mac(const std::string& mac) {
+  return mac.size() == 12 &&
+         std::all_of(mac.begin(), mac.end(), [](char c) {
+           return std::isxdigit(static_cast<unsigned char>(c)) != 0;
+         });
+}
+
+// Milliseconds since the epoch of an ISO 8601 time such as
+// "2026-05-04T03:02:01.250Z" or "…+01:00"; false when @p s is not one.
+bool parse_iso_time_ms(const std::string& s, uint64_t* out) {
+  int y = 0, mo = 0, d = 0, h = 0, mi = 0, se = 0, used = 0;
+  if (std::sscanf(s.c_str(), "%4d-%2d-%2dT%2d:%2d:%2d%n", &y, &mo, &d, &h,
+                  &mi, &se, &used) != 6 ||
+      used != 19) {
+    return false;
+  }
+  size_t i = 19;
+  int ms = 0;
+  if (i < s.size() && s[i] == '.') {
+    int digits = 0;
+    for (++i; i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]));
+         ++i) {
+      if (digits < 3) ms = ms * 10 + (s[i] - '0');
+      ++digits;
+    }
+    if (digits == 0) return false;
+    for (; digits < 3; ++digits) ms *= 10;
+  }
+  int64_t offset_s = 0;
+  if (i + 1 == s.size() && s[i] == 'Z') {
+    offset_s = 0;
+  } else if (i + 6 == s.size() && (s[i] == '+' || s[i] == '-') &&
+             s[i + 3] == ':') {
+    int oh = 0, om = 0;
+    if (std::sscanf(s.c_str() + i + 1, "%2d:%2d", &oh, &om) != 2) return false;
+    offset_s = (oh * 3600 + om * 60) * (s[i] == '-' ? -1 : 1);
+  } else {
+    return false;
+  }
+  if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || se > 60) {
+    return false;
+  }
+  struct tm tm = {};
+  tm.tm_year = y - 1900;
+  tm.tm_mon = mo - 1;
+  tm.tm_mday = d;
+  tm.tm_hour = h;
+  tm.tm_min = mi;
+  tm.tm_sec = se;
+  const int64_t t = static_cast<int64_t>(timegm(&tm)) - offset_s;
+  if (t < 0) return false;
+  *out = static_cast<uint64_t>(t) * 1000 + static_cast<uint64_t>(ms);
+  return true;
+}
+
+// @p v as a JSON number rounded to two decimals ("0.9", "1"), or "null"
+// when it is not a finite number.
+std::string json_points(double v) {
+  if (!std::isfinite(v)) return "null";
+  char buf[32];
+  std::snprintf(buf, sizeof(buf), "%.2f", v);
+  std::string s = buf;
+  while (!s.empty() && s.back() == '0') s.pop_back();
+  if (!s.empty() && s.back() == '.') s.pop_back();
+  return s == "-0" ? "0" : s;
+}
+
+// The string member @p name of @p v, or "" when it is missing or not a
+// string.
+std::string string_member(const json::Value& v, const char* name) {
+  const json::Value* m = v.member(name);
+  return m != nullptr && m->type == json::Value::Type::kString ? m->text
+                                                               : std::string();
+}
+
+// The number member @p name of @p v, or NaN when it is missing or not a
+// number.
+double number_member(const json::Value& v, const char* name) {
+  const json::Value* m = v.member(name);
+  return m != nullptr && m->type == json::Value::Type::kNumber
+             ? m->number
+             : std::nan("");
+}
+
+}  // namespace
+
+std::vector<AiPortUnpair> parse_aiport_unpairs(const std::string& log_text,
+                                               uint64_t now_ms) {
+  static constexpr std::string_view kMarker =
+      " - error: Connection count exceed for ";
+  std::map<std::string, AiPortUnpair> latest;  // by MAC
+  size_t pos = 0;
+  while (pos < log_text.size()) {
+    size_t eol = log_text.find('\n', pos);
+    if (eol == std::string::npos) eol = log_text.size();
+    std::string_view line(log_text.data() + pos, eol - pos);
+    pos = eol + 1;
+    if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+    const size_t m = line.find(kMarker);
+    if (m == std::string_view::npos) continue;
+    AiPortUnpair u;
+    u.time = std::string(line.substr(0, m));
+    if (!parse_iso_time_ms(u.time, &u.time_ms) || u.time_ms > now_ms) {
+      continue;
+    }
+    // "<name> [<MAC> @ <host>] connection_exceed"
+    const std::string_view rest = line.substr(m + kMarker.size());
+    const size_t close = rest.rfind(']');
+    if (close == std::string_view::npos) continue;
+    const size_t open = rest.rfind(" [", close);
+    if (open == std::string_view::npos) continue;
+    std::string_view inside = rest.substr(open + 2, close - open - 2);
+    const size_t at = inside.find(" @ ");
+    if (at != std::string_view::npos) inside = inside.substr(0, at);
+    u.mac = normalize_mac(inside);
+    if (!is_mac(u.mac)) continue;
+    u.name = std::string(rest.substr(0, open));
+    auto it = latest.find(u.mac);
+    if (it == latest.end() || it->second.time_ms <= u.time_ms) {
+      latest[u.mac] = std::move(u);
+    }
+  }
+  std::vector<AiPortUnpair> out;
+  for (auto& kv : latest) out.push_back(std::move(kv.second));
+  std::stable_sort(out.begin(), out.end(),
+                   [](const AiPortUnpair& a, const AiPortUnpair& b) {
+                     return a.time_ms < b.time_ms;
+                   });
+  return out;
+}
+
+std::string ai_port_json(const AiPortView& view) {
+  json::Value ports;
+  const bool api = view.aiports_status == 200 &&
+                   json::parse(view.aiports_body, &ports) &&
+                   ports.type == json::Value::Type::kArray;
+  std::string j = "{\"patch\":" + view.patch_json +
+                  ",\"protect_api\":" + (api ? "true" : "false") +
+                  ",\"protect_api_status\":" +
+                  std::to_string(view.aiports_status) + ",\"ai_ports\":[";
+  bool first = true;
+  for (size_t i = 0; api && i < ports.items.size(); ++i) {
+    const json::Value& p = ports.items[i];
+    if (p.type != json::Value::Type::kObject) continue;
+    std::string name = string_member(p, "name");
+    if (name.empty()) name = string_member(p, "displayName");
+    if (name.empty()) name = string_member(p, "marketName");
+    if (!first) j += ',';
+    first = false;
+    j += "{\"id\":\"" + json_escape(string_member(p, "id")) +
+         "\",\"name\":\"" + json_escape(name) +
+         "\",\"state\":\"" + json_escape(string_member(p, "state")) +
+         "\",\"max_points\":" + json_points(number_member(p, "maxCameraCapacity")) +
+         ",\"used_points\":" + json_points(number_member(p, "cameraUtilization")) +
+         ",\"camera_ids\":[";
+    const json::Value* ids = p.member("pairedCameras");
+    bool first_id = true;
+    for (size_t k = 0; ids != nullptr && k < ids->items.size(); ++k) {
+      if (ids->items[k].type != json::Value::Type::kString) continue;
+      if (!first_id) j += ',';
+      first_id = false;
+      j += "\"" + json_escape(ids->items[k].text) + "\"";
+    }
+    j += "]}";
+  }
+  j += "],\"paired_known\":";
+  j += view.paired_known ? "true" : "false";
+  j += ",\"paired\":[";
+  std::set<std::string> paired_macs;
+  for (size_t i = 0; i < view.paired.size(); ++i) {
+    const unifi::AiPortPairedCamera& c = view.paired[i];
+    paired_macs.insert(normalize_mac(c.mac));
+    auto pt = view.points.find(c.id);
+    if (i > 0) j += ',';
+    j += "{\"id\":\"" + json_escape(c.id) + "\",\"name\":\"" +
+         json_escape(c.name) + "\",\"mac\":\"" + json_escape(c.mac) +
+         "\",\"third_party\":" + (c.is_third_party ? "true" : "false") +
+         ",\"points\":" +
+         (pt != view.points.end() ? json_points(pt->second)
+                                  : std::string("null")) +
+         "}";
+  }
+  j += "],\"unpaired_by_protect\":[";
+  const uint64_t window_ms =
+      static_cast<uint64_t>(kAiPortUnpairWindowDays) * 24 * 3600 * 1000;
+  first = true;
+  // Without the paired list, a camera paired again since would be
+  // reported as unpaired.
+  for (size_t i = 0; view.paired_known && i < view.unpairs.size(); ++i) {
+    const AiPortUnpair& u = view.unpairs[i];
+    if (u.time_ms + window_ms < view.now_ms) continue;
+    if (paired_macs.count(u.mac)) continue;
+    if (!first) j += ',';
+    first = false;
+    j += "{\"time\":\"" + json_escape(u.time) + "\",\"time_ms\":" +
+         std::to_string(u.time_ms) + ",\"name\":\"" + json_escape(u.name) +
+         "\",\"mac\":\"" + json_escape(u.mac) + "\"}";
+  }
+  j += "],\"unpair_window_days\":" + std::to_string(kAiPortUnpairWindowDays) +
+       "}";
+  return j;
+}
+
+namespace {
+
+// Protect's AI Port log, read for "Connection count exceed" lines.
+constexpr char kAiPortLogPath[] = "/srv/unifi-protect/logs/aiport.log";
+// The most of its end that is read.
+constexpr size_t kAiPortLogTailBytes = 8 * 1024 * 1024;
+
+// The last @p max_bytes of the file at @p path, from the first line that
+// starts within them; empty when it cannot be read.
+std::string read_file_tail(const std::string& path, size_t max_bytes) {
+  std::ifstream f(path, std::ios::binary);
+  if (!f.is_open()) return {};
+  f.seekg(0, std::ios::end);
+  const std::streamoff size = f.tellg();
+  if (size <= 0) return {};
+  const std::streamoff start =
+      size > static_cast<std::streamoff>(max_bytes)
+          ? size - static_cast<std::streamoff>(max_bytes)
+          : 0;
+  f.seekg(start);
+  std::string s(static_cast<size_t>(size - start), '\0');
+  f.read(&s[0], static_cast<std::streamsize>(s.size()));
+  s.resize(static_cast<size_t>(f.gcount()));
+  if (start > 0) {
+    const size_t nl = s.find('\n');
+    s = nl == std::string::npos ? std::string() : s.substr(nl + 1);
+  }
+  return s;
+}
+
+// Longest a GET /api/ai_port spends on Protect's API, all requests
+// together: the admin server answers one request at a time.
+constexpr int64_t kAiPortApiBudgetMs = 4000;
+// Largest Protect API answer read for the AI Port card.
+constexpr size_t kAiPortApiMaxBytes = 2 * 1024 * 1024;
+
+// Build JSON for GET /api/ai_port: the pairing patch's state, the AI Ports
+// and their capacity from Protect's API, the paired cameras from the
+// database with their points from Protect's API, and the cameras Protect
+// recently unpaired by itself according to its AI Port log.
+std::string build_ai_port_json(const Ctx& ctx) {
+  AiPortView view;
+  view.patch_json = ctx.ai_port_patch ? ctx.ai_port_patch() : std::string();
+  if (view.patch_json.empty()) {
+    view.patch_json = ai_port_patch_json(false, false, "not_run");
+  }
+  if (ctx.db != nullptr) {
+    auto paired_or = unifi::load_ai_port_paired_cameras(*ctx.db);
+    if (paired_or.ok()) {
+      view.paired = std::move(*paired_or);
+      view.paired_known = true;
+    } else {
+      LOG(WARNING) << "[admin] load_ai_port_paired_cameras: "
+                   << paired_or.status().message();
+    }
+  }
+  const std::string protect_url = ctx.protect_url ? ctx.protect_url : "";
+  if (!protect_url.empty() && ctx.protect_user_id_provider != nullptr) {
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::milliseconds(kAiPortApiBudgetMs);
+    auto left_ms = [&deadline]() -> long {  // NOLINT(runtime/int)
+      return static_cast<long>(  // NOLINT(runtime/int)
+          std::chrono::duration_cast<std::chrono::milliseconds>(
+              deadline - std::chrono::steady_clock::now())
+              .count());
+    };
+    ProtectGetResult ports =
+        fetch_protect(protect_url, ctx.protect_user_id_provider,
+                      "/api/aiports", left_ms(), kAiPortApiMaxBytes);
+    view.aiports_status = ports.code;
+    view.aiports_body = std::move(ports.body);
+    // A camera's points are worked out by Protect and not stored.  Stop at
+    // the first camera Protect does not answer for, or when the time is
+    // up; the others show their points as unknown.
+    for (size_t i = 0; view.aiports_status == 200 && i < view.paired.size();
+         ++i) {
+      if (left_ms() < 100) break;
+      const ProtectGetResult cam = fetch_protect(
+          protect_url, ctx.protect_user_id_provider,
+          "/api/cameras/" + view.paired[i].id, left_ms(), kAiPortApiMaxBytes);
+      json::Value v;
+      if (cam.code != 200 || !json::parse(cam.body, &v)) break;
+      const json::Value* pts = v.member("aiPortCapacityPoints");
+      if (pts != nullptr && pts->type == json::Value::Type::kNumber) {
+        view.points[view.paired[i].id] = pts->number;
+      }
+    }
+  }
+  view.now_ms = static_cast<uint64_t>(
+      std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::system_clock::now().time_since_epoch()).count());
+  view.unpairs = parse_aiport_unpairs(
+      read_file_tail(kAiPortLogPath, kAiPortLogTailBytes), view.now_ms);
+  return ai_port_json(view);
+}
 
 // Build JSON for GET /api/recent_events.  Calls unifi::load_recent_events
 // and shapes the rows for the admin UI.  Each row carries a
@@ -2486,6 +2989,10 @@ MHD_Result handler(
     body = build_event_proxy_json(*ctx);
     content_type = "application/json";
   } else if (is_get &&
+             std::strcmp(url, "/api/ai_port") == 0) {
+    body = build_ai_port_json(*ctx);
+    content_type = "application/json";
+  } else if (is_get &&
              std::strcmp(url, "/api/recent_events") == 0) {
     body = build_recent_events_json(*ctx);
     content_type = "application/json";
@@ -2664,7 +3171,8 @@ bool AdminServer::start(const std::string& version,
                                    event_log_path_.c_str(), get_onvif_healths_,
                                    log_ring_,
                                    [this] { return event_proxy_status(); },
-                                   [this] { return local_patches_status(); }});
+                                   [this] { return local_patches_status(); },
+                                   [this] { return ai_port_patch(); }});
 
   daemon_ = MHD_start_daemon(
       MHD_USE_INTERNAL_POLLING_THREAD,
@@ -2709,6 +3217,20 @@ std::string AdminServer::local_patches_status() const {
   {
     std::lock_guard<std::mutex> lock(local_patches_mu_);
     fn = local_patches_fn_;
+  }
+  return fn ? fn() : std::string();
+}
+
+void AdminServer::set_ai_port_patch_fn(AiPortPatchFn fn) {
+  std::lock_guard<std::mutex> lock(ai_port_mu_);
+  ai_port_fn_ = std::move(fn);
+}
+
+std::string AdminServer::ai_port_patch() const {
+  AiPortPatchFn fn;
+  {
+    std::lock_guard<std::mutex> lock(ai_port_mu_);
+    fn = ai_port_fn_;
   }
   return fn ? fn() : std::string();
 }

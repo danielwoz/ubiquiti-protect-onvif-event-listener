@@ -86,6 +86,8 @@ After install, manage the package without SSH at
 - Switch release channel (`stable` / `rc` / `early-access`, which the
   Windows installer shows as Stable / Release Candidate / Latest (alpha))
 - Enable / disable auto-updates and change the schedule
+- See which cameras are paired with an AI Port and switch the pairing patch (see
+  [Pairing cameras with a UniFi AI Port](#pairing-cameras-with-a-unifi-ai-port))
 - Uninstall the package
 
 ### Updates
@@ -308,6 +310,54 @@ cameras' MAC addresses, comma-separated (case and `:` or `-` separators don't ma
 - onvif-recorder serves Protect on port 7892 of the loopback address only. If another
   program already uses that port, sharing stays off and the admin page says so.
 
+## Pairing cameras with a UniFi AI Port
+
+A UniFi AI Port adds Protect's own detections (person, vehicle, face, licence plate) to the
+cameras paired with it. Protect 7.4's pairing dialog lists only cameras without face or
+licence-plate detection, and onvif-recorder marks every third-party camera it manages as
+licence-plate capable so that Protect shows its detections panel. Without help, the dialog
+therefore lists none of them.
+
+onvif-recorder patches the dialog so it lists cameras whatever their AI features
+(`patch_ai_port_pairing`, on by default). UniFi cameras with their own face or licence-plate
+detection are listed too, and while an AI Port has no cameras paired, Protect's camera panel
+suggests pairing them as well. Protect itself never checked this when pairing; it still checks
+the camera's resolution, lens and the AI Port's capacity.
+
+**Pair and unpair from the console's own address**, `https://<console-address>/protect/`.
+unifi.ui.com loads Protect's web code from Ubiquiti's servers, where this patch (like
+onvif-recorder's other Protect UI patches) does not apply, so its pairing list still leaves
+these cameras out. A pairing saved at the console's address shows everywhere. After turning
+the patch on or off, reload Protect in the browser.
+
+Cameras paired with an AI Port get their detections from it: onvif-recorder does not subscribe
+to their events, and leaves their settings to Protect. When a camera onvif-recorder serves is
+paired while it runs, onvif-recorder restarts itself within about a minute and leaves the
+camera to the AI Port. When a paired third-party camera is unpaired, it restarts the same way
+and takes the camera up again; an unpaired UniFi camera is reconsidered at onvif-recorder's
+next restart, by the usual first-party rules.
+
+The admin page's **AI Port** card turns the patch on or off and shows:
+
+- whether the patch is in place, or that this Protect version's dialog is different;
+- each AI Port with the capacity in use, and the cameras paired with it with their points;
+- cameras Protect unpaired by itself, from the last 8 MiB of the current `aiport.log`, up to
+  30 days back (see below);
+- a link to the console's own address for pairing.
+
+**Capacity.** A standard AI Port has 1 capacity point. A third-party (ONVIF) camera costs
+0.3 points when its main stream's width × height × frames per second is at most 62.2 million,
+0.5 up to 121.9 million, and 1 above that: a 2560×1440 stream at 10 fps (36.9 million) costs
+0.3. Protect checks the capacity when a camera is paired, and the pairing dialog's bar shows
+the points in use.
+
+**Protect unpairs a camera by itself** when the AI Port refuses one of its streams with
+`connection_exceed`.
+Protect logs `Connection count exceed for <camera> [<MAC> @ <address>]` in
+`/srv/unifi-protect/logs/aiport.log`, and no unpairing line, so it looks as if someone removed
+the camera. The AI Port card lists such cameras; pair them again from the console's address.
+onvif-recorder takes an unpaired third-party camera up again by itself, as above.
+
 ## Keeping your own Protect patches
 
 onvif-recorder patches Protect's `service.js` (in `/usr/share/unifi-protect/app`). Whenever
@@ -469,13 +519,20 @@ default) and restarts Protect about five minutes later so the change loads (with
 `--auto_heal_protect=false`, restart Protect yourself). A camera with too few
 subscription slots can show the same status; see above.
 
-**Camera missing from the AI Port pairing list?** Protect only offers cameras without
-licence-plate or face detection, and onvif-recorder marks the cameras it manages as
-licence-plate capable so their detections panel shows. Untick a third-party camera on
-the Camera Health card (admin page): the recorder removes that marker and, if needed,
-restarts Protect about five minutes later so it applies (with
-`--auto_heal_protect=false`, restart Protect yourself). Cameras already paired with an
-AI Port are left alone.
+**Camera missing from the AI Port pairing list?** Open Protect at the console's own address
+(`https://<console-address>/protect/`), not through unifi.ui.com, which loads Protect's web
+code unpatched; see [Pairing cameras with a UniFi AI Port](#pairing-cameras-with-a-unifi-ai-port).
+If the admin page's AI Port card says this Protect version's pairing dialog is different, or
+the patch is off, untick the camera under **Enabled** on the Camera health card instead: the
+recorder removes its licence-plate marker from that camera and, if needed, restarts Protect
+about five minutes later so it applies (with `--auto_heal_protect=false`, restart Protect
+yourself). Cameras already paired with an AI Port are left alone.
+
+**AI Port camera unpaired with nobody removing it?** When the AI Port refuses a camera's
+stream with `connection_exceed`, Protect unpairs the camera without logging an unpairing; only
+`Connection count exceed for …` appears in `/srv/unifi-protect/logs/aiport.log`. The admin
+page's AI Port card lists such cameras, from the last 8 MiB of the current log and up to 30 days
+back. Pair the camera again from the console's own address.
 
 ---
 

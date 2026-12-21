@@ -440,6 +440,7 @@ cc_test(
     env = {"TSAN_OPTIONS": "suppressions=$(location //test:tsan_suppressions)"},
     deps = [
         "//:admin_server",
+        "//:protect_user_id_provider",
         "@com_google_absl//absl/flags:flag",
     ],
 )

@@ -261,6 +261,7 @@ cc_library(
         ":contention_profiler",
         ":cpu_profiler",
         ":dump_sanitizer",
+        ":json_value",
         ":log_ring",
         ":onvif_listener",
         ":pg_stats",

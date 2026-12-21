@@ -17,6 +17,9 @@ ExecStart=/usr/bin/onvif-recorder $ONVIF_RECORDER_FLAGS
 # and exit cleanly to apply it; systemd brings the service back up.
 Restart=always
 RestartSec=2
+# Exit status of a restart onvif-recorder asks for itself when AI Port
+# pairing changes: not a failure, and restarted like any other exit.
+SuccessExitStatus=75
 StandardOutput=journal
 StandardError=journal
 

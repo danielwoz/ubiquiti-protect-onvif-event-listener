@@ -84,6 +84,9 @@ static void test_patch_lengths() {
     check(std::strlen(p.original) == std::strlen(p.replacement),
           "UI patch same byte length");
   }
+  check(std::strlen(kUiPatchAiPortPairing.original) ==
+            std::strlen(kUiPatchAiPortPairing.replacement),
+        "AI Port pairing patch same byte length");
   for (size_t i = 0; i < kBackendPatchCount; ++i) {
     const Patch& p = kBackendPatches[i];
     check(std::strlen(p.original) == std::strlen(p.replacement),
@@ -93,6 +96,7 @@ static void test_patch_lengths() {
   // every pass.
   std::vector<Patch> all(kUiPatches, kUiPatches + kUiPatchCount);
   all.insert(all.end(), kBackendPatches, kBackendPatches + kBackendPatchCount);
+  all.push_back(kUiPatchAiPortPairing);
   all.push_back(kBackendPatchWsa);
   all.push_back(kBackendPatchRoute);
   for (const Patch& p : all) {
@@ -2204,6 +2208,208 @@ static void test_nginx_inject_no_server() {
   check(!r.ok(), "no listen 443 => error");
 }
 
+// ---------------------------------------------------------------
+// AI Port pairing patch (PatchOptions::ai_port_pairing)
+// ---------------------------------------------------------------
+
+// The pairing selector as Protect 7.4.119 ships it (UI bundle 7.4.48),
+// and the getter it reads, which must stay as it is: the timeline's
+// detections panel reads it too.
+static const char kAiPortSelectorHead[] =
+    "get hasAIFeatures(){return this.hasFaceDetection||"
+    "this.hasLicensePlateDetection};"
+    "te=(0,g.createSelector)([(e,a,r,n)=>({cameraId:a,skipAIProcessorCheck:r,"
+    "skipResolutionCheck:n}),eB,e6],(e,a,r)=>{let n=a.find(a=>a.id===e.cameraId);"
+    "if(!n)return!1;";
+static const char kAiPortSelectorTail[] =
+    ",o=!!e.skipAIProcessorCheck||!r.includes(n.id),s=(n.isHallwayMode?"
+    "n.supportAiPortResolutionInHallway:n.supportAiPortResolution)===!1,"
+    "c=!n.featureFlags?.hasFisheye&&![\"360\",\"none\"].includes("
+    "n.featureFlags?.lensType??\"\"),d=(n.supportAiPort??c)||"
+    "!!e.skipResolutionCheck&&s&&c;return i&&l&&o&&d})";
+
+static std::string ai_port_bundle(const char* selector_test) {
+  return std::string(kAiPortSelectorHead) + selector_test + kAiPortSelectorTail;
+}
+
+static PatchOptions ai_port_opts(bool on) {
+  PatchOptions o;
+  o.ai_port_pairing = on;
+  return o;
+}
+
+// On, the patch changes only the selector's AI-features test, and the next
+// pass finds it in place.  Off, it is taken out again.
+static void test_ai_port_pairing_on_off() {
+  const std::string path = temp_dir() + "/test_ai_port_pairing.js";
+  std::remove(path.c_str());
+  std::remove((path + ".bak").c_str());
+  // Written out rather than taken from the patch table, so a changed
+  // anchor or replacement fails here.
+  const std::string original =
+      ai_port_bundle("let i=!n.hasAIFeatures,l=!n.isPairedWithAiPort");
+  const std::string patched =
+      ai_port_bundle("let i=!0/*AIFeatures*/,l=!n.isPairedWithAiPort");
+  check(original.find(kUiPatchAiPortPairing.original) != std::string::npos,
+        "ai_port: the anchor is the selector's AI-features test");
+  write_test_file(path, original);
+
+  std::unordered_map<std::string, std::string> no_md5;
+  PatchOutcome o = PatchOutcome::kNotRun;
+  check(patch_ui_file(path, ai_port_opts(true), no_md5, &o) == 1 &&
+            o == PatchOutcome::kApplied,
+        "ai_port: applied");
+  check(read_test_file(path) == patched,
+        "ai_port: only the selector's AI-features test changes");
+  check(read_test_file(path + ".bak") == original,
+        "ai_port: package original backed up");
+  check(patch_ui_file(path, ai_port_opts(true), no_md5, &o) == 0 &&
+            o == PatchOutcome::kAlready,
+        "ai_port: second pass finds it in place");
+
+  check(patch_ui_file(path, ai_port_opts(false), no_md5, &o) == 0 &&
+            o == PatchOutcome::kRemoved,
+        "ai_port: off removes it");
+  check(read_test_file(path) == original, "ai_port: off restores the selector");
+  check(patch_ui_file(path, ai_port_opts(false), no_md5, &o) == 0 &&
+            o == PatchOutcome::kAbsent,
+        "ai_port: off again finds nothing to remove");
+
+  // A bundle without the pairing dialog (Protect before 7.4).
+  write_test_file(path, "let x=!n.isPairedWithAiPort;");
+  check(patch_ui_file(path, ai_port_opts(true), no_md5, &o) == 0 &&
+            o == PatchOutcome::kNotApplicable,
+        "ai_port: bundle without the dialog is not applicable");
+
+  // Two copies of the anchor: no longer known which is the dialog's.
+  write_test_file(path, original + ";" + original);
+  check(patch_ui_file(path, ai_port_opts(true), no_md5, &o) == 0 &&
+            o == PatchOutcome::kAmbiguous,
+        "ai_port: repeated anchor is ambiguous");
+  check(read_test_file(path) == original + ";" + original,
+        "ai_port: ambiguous file left alone");
+
+  std::remove(path.c_str());
+  std::remove((path + ".bak").c_str());
+}
+
+// Turned off on a bundle whose .bak dpkg confirms as the package original,
+// the bundle is rebuilt from that .bak, and the other UI patches stay.
+static void test_ai_port_pairing_off_rebuilds_from_bak() {
+  const std::string path = temp_dir() + "/test_ai_port_rebuild.js";
+  const std::string bak = path + ".bak";
+  std::remove(path.c_str());
+  std::remove(bak.c_str());
+  const std::string original =
+      std::string("a=") + kUiPatch3.original + ";" +
+      ai_port_bundle(kUiPatchAiPortPairing.original);
+  write_test_file(path, original);
+  std::unordered_map<std::string, std::string> md5sums;
+  md5sums[path.substr(1)] = md5_of_file(path);
+
+  PatchOutcome o = PatchOutcome::kNotRun;
+  check(patch_ui_file(path, ai_port_opts(true), md5sums, &o) == 2 &&
+            o == PatchOutcome::kApplied,
+        "ai_port rebuild: patch 3 and pairing applied");
+  check(patch_ui_file(path, ai_port_opts(false), md5sums, &o) == 1 &&
+            o == PatchOutcome::kRemoved,
+        "ai_port rebuild: off rebuilds from .bak with patch 3 only");
+  const std::string out = read_test_file(path);
+  check(out.find(kUiPatch3.replacement) != std::string::npos &&
+            out.find(kUiPatchAiPortPairing.original) != std::string::npos &&
+            out.find(kUiPatchAiPortPairing.replacement) == std::string::npos,
+        "ai_port rebuild: selector original, patch 3 kept");
+  check(read_test_file(bak) == original, "ai_port rebuild: .bak untouched");
+
+  std::remove(path.c_str());
+  std::remove(bak.c_str());
+}
+
+// A bundle that carries only the pairing patch is a patched file: it must
+// not replace the .bak when another patch is added to it.
+static void test_ai_port_pairing_is_a_known_patch() {
+  const std::string path = temp_dir() + "/test_ai_port_known.js";
+  const std::string bak = path + ".bak";
+  std::remove(path.c_str());
+  std::remove(bak.c_str());
+  const std::string pristine = std::string("a=") + kUiPatch3.original + ";" +
+                               ai_port_bundle(kUiPatchAiPortPairing.original);
+  const std::string partly = std::string("a=") + kUiPatch3.original + ";" +
+                             ai_port_bundle(kUiPatchAiPortPairing.replacement);
+  write_test_file(bak, pristine);
+  write_test_file(path, partly);
+  check(has_known_patch(partly), "ai_port: pairing patch is recognised");
+
+  std::unordered_map<std::string, std::string> no_md5;
+  PatchOutcome o = PatchOutcome::kNotRun;
+  check(patch_ui_file(path, ai_port_opts(true), no_md5, &o) == 1 &&
+            o == PatchOutcome::kAlready,
+        "ai_port known: patch 3 added, pairing already there");
+  check(read_test_file(bak) == pristine,
+        "ai_port known: .bak keeps the package original");
+
+  std::remove(path.c_str());
+  std::remove(bak.c_str());
+}
+
+// Over a directory of bundles: every bundle counts, one that cannot be read
+// included, and a bundle without the dialog does not hide one with it.
+static void test_patch_ui_dir() {
+  const std::string dir = temp_dir() + "/ai_port_ui_dir";
+  mkdir(dir.c_str(), 0755);
+  const std::string with = dir + "/swai-7.4.48.js";
+  const std::string without = dir + "/vantage-7.4.48.js";
+  const std::string empty = dir + "/vantage.js";
+  for (const std::string& f : {with, without, empty}) {
+    std::remove(f.c_str());
+    std::remove((f + ".bak").c_str());
+  }
+  write_test_file(with, ai_port_bundle(kUiPatchAiPortPairing.original));
+  write_test_file(without, "let x=1;");
+  std::unordered_map<std::string, std::string> no_md5;
+  int files = 0;
+  int total = 0;
+  check(patch_ui_dir(dir.c_str(), ai_port_opts(true), no_md5, &files,
+                     &total) == PatchOutcome::kApplied &&
+            files == 2 && total == 1,
+        "ui dir: applied to the bundle with the dialog");
+  write_test_file(empty, "");
+  files = 0;
+  total = 0;
+  check(patch_ui_dir(dir.c_str(), ai_port_opts(true), no_md5, &files,
+                     &total) == PatchOutcome::kNotRun &&
+            files == 2,
+        "ui dir: a bundle that cannot be read is not run");
+  for (const std::string& f : {with, without, empty}) {
+    std::remove(f.c_str());
+    std::remove((f + ".bak").c_str());
+  }
+  rmdir(dir.c_str());
+}
+
+// The outcome over several bundles: a bundle that could not be patched
+// comes first, then a change, then a bundle already as wanted.
+static void test_combine_outcomes() {
+  using O = PatchOutcome;
+  check(combine_outcomes({}) == O::kNotRun, "combine: no files");
+  check(combine_outcomes({O::kNotApplicable, O::kNotApplicable}) ==
+            O::kNotApplicable,
+        "combine: no bundle has the dialog");
+  check(combine_outcomes({O::kNotApplicable, O::kAlready}) == O::kAlready,
+        "combine: one bundle already patched");
+  check(combine_outcomes({O::kAlready, O::kApplied, O::kNotApplicable}) ==
+            O::kApplied,
+        "combine: a change wins over already");
+  check(combine_outcomes({O::kApplied, O::kAmbiguous}) == O::kAmbiguous,
+        "combine: an unpatched dialog wins");
+  check(combine_outcomes({O::kAbsent, O::kRemoved}) == O::kRemoved,
+        "combine: removed from one bundle");
+  check(combine_outcomes({O::kAbsent, O::kAbsent}) == O::kAbsent,
+        "combine: nothing to remove");
+  check(combine_outcomes({O::kRemoved, O::kNotRun}) == O::kNotRun,
+        "combine: a bundle that could not be written wins");
+}
+
 int main() {
   test_patch_lengths();
   test_apply_patches();
@@ -2212,6 +2418,11 @@ int main() {
   test_backend_patch();
   test_ambiguous_anchor_skipped();
   test_patch2_targets_automation_filter();
+  test_ai_port_pairing_on_off();
+  test_ai_port_pairing_off_rebuilds_from_bak();
+  test_ai_port_pairing_is_a_known_patch();
+  test_combine_outcomes();
+  test_patch_ui_dir();
   test_rebuild_from_pristine_bak();
   test_wsa_patch();
   test_route_patch_text();

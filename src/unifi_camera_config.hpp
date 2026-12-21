@@ -220,6 +220,37 @@ read_smart_detect_flags(const std::vector<std::string>& camera_ids,
 absl::StatusOr<std::set<std::string>> load_ai_port_paired_ids(
     const DbConfig& db = {});
 
+/// What changed in AI Port pairing since onvif-recorder started.
+struct AiPortPairingChange {
+  std::vector<std::string> paired;    ///< cameras it serves, now paired
+  std::vector<std::string> unpaired;  ///< cameras it skipped, now not paired
+  bool any() const { return !paired.empty() || !unpaired.empty(); }
+};
+
+/// Compare the cameras paired with an AI Port now (@p paired_now) with what
+/// onvif-recorder acted on at start-up: @p served are the cameras it serves
+/// (subscribed third-party and polled first-party cameras), @p skipped those
+/// it left alone at start-up only because they were paired.  A skipped
+/// camera counts as unpaired only while it is still in @p present, the
+/// cameras Protect has now; one that was removed from Protect does not.
+AiPortPairingChange ai_port_pairing_change(
+    const std::set<std::string>& served, const std::set<std::string>& skipped,
+    const std::set<std::string>& present,
+    const std::set<std::string>& paired_now);
+
+/// A camera paired with an AI Port, for the admin UI's AI Port card.
+struct AiPortPairedCamera {
+  std::string id;
+  std::string name;
+  std::string mac;
+  bool is_third_party{false};
+};
+
+/// Cameras whose `isPairedWithAiPort` is true, by name.  Empty on Protect
+/// versions without AI Port support.
+absl::StatusOr<std::vector<AiPortPairedCamera>>  // NOLINT(whitespace/indent_namespace)
+load_ai_port_paired_cameras(const DbConfig& db = {});
+
 /// Remove the "licensePlate" entry that enable_smart_detect() adds to
 /// `featureFlags.smartDetectTypes` from the listed third-party cameras that
 /// are not paired with an AI Port.  Protect's AI Port pairing dialog hides

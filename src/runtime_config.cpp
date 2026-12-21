@@ -129,8 +129,9 @@ const std::vector<Entry>& Schema() {
      "this.  Useful when another integration (e.g. a UniFi AI Port) is "
      "already producing detection events for the same physical camera.  "
      "Excluding a third-party camera also lets Protect's AI Port pairing "
-     "list it; cameras already paired with an AI Port are skipped "
-     "automatically.",
+     "list it, which is needed only when patch_ai_port_pairing is off or "
+     "does not apply to this Protect version; cameras already paired with "
+     "an AI Port are skipped automatically.",
      "Detection"},
 
     // ---- First-party cameras ----
@@ -209,6 +210,18 @@ const std::vector<Entry>& Schema() {
      "changing this setting restarts Protect about five minutes later "
      "(not with --auto_heal_protect=false in the service flags).  "
      "Default on.",
+     "Cameras"},
+    {"patch_ai_port_pairing", Type::Bool,
+     "Make Protect's AI Port pairing dialog (Protect 7.4) list cameras "
+     "whatever their face or licence-plate detection, so it lists the "
+     "third-party cameras onvif-recorder marks as licence-plate capable; "
+     "UniFi cameras with their own face or licence-plate detection are "
+     "listed too, and while an AI Port has no cameras paired, Protect's "
+     "camera panel suggests pairing them as well.  The change is in "
+     "Protect's web code on the console, so "
+     "pair and unpair AI Port cameras at the console's own address "
+     "(https://<console>/protect/), not through unifi.ui.com.  Use the AI "
+     "Port card above to manage this.  Default on.",
      "Cameras"},
     {"camera_snapshot_via_protect", Type::String,
      "Comma-separated list of camera IPs whose thumbnails should be "
