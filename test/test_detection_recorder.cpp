@@ -4394,7 +4394,9 @@ static void test_ring_cameras(const std::string& ubv_dir) {
   CHECK(b->sdos.empty(), "ring: a press must not write a person object");
   if (!b->rings.empty()) {
     CHECK(b->rings[0].camera_ip == ip, "ring: wrong camera");
-    CHECK(b->rings[0].end_ms >= b->rings[0].start_ms, "ring: end < start");
+    CHECK(b->rings[0].end_ms - b->rings[0].start_ms == 25000,
+          "ring: default span is 5 s before to 20 s after the press, got " +
+              std::to_string(b->rings[0].end_ms - b->rings[0].start_ms));
     CHECK(b->thumbs.size() == 1 && b->thumbs[0].event_id == b->rings[0].id &&
               b->thumbs[0].id == b->rings[0].thumb_id,
           "ring: thumbnail written for the ring event");

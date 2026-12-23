@@ -2083,6 +2083,12 @@ void DetectionRecorder::set_ring_alarm_notifier(AlarmNotifier* notifier) {
   ring_alarm_notifier_ = notifier;
 }
 
+void DetectionRecorder::set_ring_event_span(uint32_t pre_ms, uint32_t post_ms) {
+  absl::MutexLock lk(&mu_);
+  ring_pre_ms_ = pre_ms;
+  ring_post_ms_ = post_ms;
+}
+
 bool DetectionRecorder::is_ring_camera_locked(
     const std::string& camera_ip) const {
   return find_camera_setting(ring_cameras_, camera_ip) != ring_cameras_.end();
@@ -2093,7 +2099,7 @@ void DetectionRecorder::record_ring(const OnvifEvent& ev) {
   bool snap_insecure_tls = false;
   MsrClient* msr = nullptr;
   AlarmNotifier* notifier = nullptr;
-  uint64_t pre_ms = 0;
+  uint64_t pre_ms = 0, post_ms = 0;
   const uint64_t now = util::now_ms();
   {
     absl::MutexLock lk(&mu_);
@@ -2120,10 +2126,12 @@ void DetectionRecorder::record_ring(const OnvifEvent& ev) {
     ubv_dir  = ubv_dir_;
     msr      = msr_client_;
     notifier = ring_alarm_notifier_ ? ring_alarm_notifier_ : alarm_notifier_;
-    pre_ms   = pre_buffer_ms_;
+    pre_ms   = ring_pre_ms_;
+    post_ms  = ring_post_ms_;
   }
 
   const uint64_t start_ms = now > pre_ms ? now - pre_ms : now;
+  const uint64_t end_ms   = now + post_ms;
   const std::string event_id = util::generate_uuid();
   const std::string now_str  = util::utc_now_iso8601();
 
@@ -2148,7 +2156,7 @@ void DetectionRecorder::record_ring(const OnvifEvent& ev) {
 
   {
     absl::MutexLock lk(&mu_);
-    db_->insert_ring_event(event_id, start_ms, now, ev.camera_ip, thumb_id,
+    db_->insert_ring_event(event_id, start_ms, end_ms, ev.camera_ip, thumb_id,
                            now_str);
     if (!snapshot.empty() && !stored_by_msr) {
       store_local_thumbnail_locked(ev.camera_ip, cam_mac, ubv_dir, thumb_id,

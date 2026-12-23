@@ -439,6 +439,10 @@ ABSL_FLAG(std::string, ring_cameras, "",
     "that on its next start, which the healer triggers.  Ring alarms fire "
     "even with --trigger_automations=false.  Global Alarm Manager only.  "
     "Default empty (off).");
+ABSL_FLAG(int32_t, ring_pre_sec, 5,
+    "Seconds of a --ring_cameras ring event before the press. Default 5.");
+ABSL_FLAG(int32_t, ring_post_sec, 20,
+    "Seconds of a --ring_cameras ring event after the press. Default 20.");
 ABSL_FLAG(bool, motion_push, true,
     "Reactive motion polling via Postgres LISTEN/NOTIFY. When true "
     "(default), motion_poller installs an AFTER-INSERT trigger on the "
@@ -1151,6 +1155,11 @@ int main(int argc, char* argv[]) {
     ring_keys.emplace_back(absl::StripAsciiWhitespace(k));
   }
   det_rec.set_ring_cameras(ring_keys);
+  det_rec.set_ring_event_span(
+      static_cast<uint32_t>(std::max(0, absl::GetFlag(FLAGS_ring_pre_sec))) *
+          1000u,
+      static_cast<uint32_t>(std::max(0, absl::GetFlag(FLAGS_ring_post_sec))) *
+          1000u);
 
   // Object types.  An unknown type is reported and recorded as person.
   std::string default_object_type = runtime_config::NormalizeObjectType(

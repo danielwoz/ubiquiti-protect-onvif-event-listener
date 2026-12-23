@@ -297,6 +297,11 @@ class DetectionRecorder {
   /// When unset, rings use the set_alarm_notifier() one, if any.
   void set_ring_alarm_notifier(AlarmNotifier* notifier);
 
+  /// Ring event span: @p pre_ms before the press to @p post_ms after it.
+  /// The end lies in the future when written, as Protect's own ring
+  /// events end after the press.  Default 5 s / 20 s.
+  void set_ring_event_span(uint32_t pre_ms, uint32_t post_ms);
+
   /// When enabled, thumbnail IDs use the MSR "{MAC}-{timestamp_ms}" format
   /// (length != 24) matching the native Protect convention, instead of the
   /// default 24-char hex format.  Both formats are always written to the DB
@@ -814,6 +819,8 @@ class DetectionRecorder {
   std::map<std::string, bool> ring_cameras_;            // protected by mu_
   std::map<std::string, uint64_t> last_ring_ms_;        // protected by mu_
   AlarmNotifier* ring_alarm_notifier_{nullptr};         // protected by mu_
+  uint32_t ring_pre_ms_{5000};                          // protected by mu_
+  uint32_t ring_post_ms_{20000};                        // protected by mu_
   bool is_ring_camera_locked(const std::string& camera_ip) const;
   // Record a doorbell press as a ring event and hand it to Ring alarms.
   void record_ring(const OnvifEvent& ev);
