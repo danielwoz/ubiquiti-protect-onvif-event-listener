@@ -610,6 +610,11 @@ std::string describe_protect_flag_drift(
   return out;
 }
 
+bool protect_reports_doorbell(const std::string& api_body) {
+  const size_t v = find_json_key_value(api_body, "isDoorbell");
+  return v != std::string::npos && api_body.compare(v, 4, "true") == 0;
+}
+
 bool protect_holds_cleared_license_plate(
     const std::string& api_body, const std::string& db_smart_detect_types) {
   const size_t sdt = find_json_key_value(api_body, "smartDetectTypes");

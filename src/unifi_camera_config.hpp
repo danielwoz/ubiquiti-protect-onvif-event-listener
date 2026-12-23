@@ -230,6 +230,22 @@ absl::StatusOr<std::vector<std::string>> clear_license_plate_marker(
     const DbConfig& db = {},
     CameraChangeLog* log = nullptr);
 
+/// Set `featureFlags.isDoorbell` on the listed third-party cameras that are
+/// not paired with an AI Port, so Protect's Ring alarms (scope "all
+/// doorbells") can target them (--ring_cameras).  Cameras already marked are
+/// left alone.  Protect reads the flag when it starts.  Returns the IDs that
+/// changed.
+absl::StatusOr<std::vector<std::string>> set_doorbell_flag(
+    const std::vector<std::string>& camera_ids,
+    const DbConfig& db = {},
+    CameraChangeLog* log = nullptr);
+
+/// featureFlags.isDoorbell per camera ID ("true" / "false"), for the
+/// healer's drift check.
+absl::StatusOr<std::map<std::string, bool>> read_doorbell_flags(
+    const std::vector<std::string>& camera_ids,
+    const DbConfig& db = {});
+
 /// Ensure the listed cameras have at least one smart-detect zone in the
 /// Protect database.  Cameras with an empty `smartDetectZones` array are
 /// updated with a single full-frame Default zone covering person and vehicle

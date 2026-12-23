@@ -48,9 +48,11 @@
 #include "absl/log/globals.h"
 #include "absl/log/initialize.h"
 #include "absl/log/log.h"
+#include "absl/log/log_sink_registry.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
-#include "absl/log/log_sink_registry.h"
+#include "absl/strings/ascii.h"
+#include "absl/strings/str_split.h"
 #include "alarm_notifier.hpp"
 #include "contention_profiler.hpp"
 #include "cpu_profiler.hpp"
@@ -427,6 +429,16 @@ ABSL_FLAG(bool, drop_unclassified_motion, false,
     "crossings and field rules are unaffected. Useful with "
     "Reolink/other AI cameras that also emit noisy basic-motion events. "
     "--default_object_type=motion does the same. Default false.");
+ABSL_FLAG(std::string, ring_cameras, "",
+    "Comma-separated cameras (IP, or IP:port as the other per-camera "
+    "settings) whose doorbell button is recorded as a Protect ring event "
+    "and handed to UniFi OS for Ring alarms, instead of a person "
+    "detection.  Currently the Reolink doorbell press "
+    "(RuleEngine/MyRuleDetector/Visitor).  Marks the camera as a doorbell "
+    "(featureFlags.isDoorbell) so Ring alarms can target it; Protect loads "
+    "that on its next start, which the healer triggers.  Ring alarms fire "
+    "even with --trigger_automations=false.  Global Alarm Manager only.  "
+    "Default empty (off).");
 ABSL_FLAG(bool, motion_push, true,
     "Reactive motion polling via Postgres LISTEN/NOTIFY. When true "
     "(default), motion_poller installs an AFTER-INSERT trigger on the "
@@ -1132,6 +1144,13 @@ int main(int argc, char* argv[]) {
   det_rec.set_momentary_event_sec(momentary_sec);
   det_rec.set_drop_unclassified_motion(
       absl::GetFlag(FLAGS_drop_unclassified_motion));
+  std::vector<std::string> ring_keys;
+  for (absl::string_view k :
+       absl::StrSplit(absl::GetFlag(FLAGS_ring_cameras), ',',
+                      absl::SkipWhitespace())) {
+    ring_keys.emplace_back(absl::StripAsciiWhitespace(k));
+  }
+  det_rec.set_ring_cameras(ring_keys);
 
   // Object types.  An unknown type is reported and recorded as person.
   std::string default_object_type = runtime_config::NormalizeObjectType(
@@ -1394,6 +1413,33 @@ int main(int argc, char* argv[]) {
     LOG(WARNING) << "[excluded_cameras] " << c.status().message();
   }
 
+  // --ring_cameras: mark them as doorbells so Protect's Ring alarms (scope
+  // "all doorbells") include them.
+  std::set<std::string> ring_camera_ids;
+  for (const auto& c : managed) {
+    for (const auto& k : ring_keys) {
+      if (!c.id.empty() &&
+          (c.ip == k || onvif::util::host_without_port(c.ip) == k)) {
+        ring_camera_ids.insert(c.id);
+      }
+    }
+  }
+  if (ring_camera_ids.size() < ring_keys.size()) {
+    LOG(WARNING) << "[ring] " << ring_keys.size() - ring_camera_ids.size()
+                 << " of --ring_cameras matched no managed third-party "
+                    "camera";
+  }
+  if (!ring_camera_ids.empty()) {
+    const std::vector<std::string> ids(ring_camera_ids.begin(),
+                                       ring_camera_ids.end());
+    if (auto c = unifi::set_doorbell_flag(ids, cam_db, cam_log); c.ok()) {
+      LOG(INFO) << "[ring] " << ids.size() << " ring camera(s); marked "
+                << c->size() << " as doorbell(s) for Protect's Ring alarms";
+    } else {
+      LOG(WARNING) << "[ring] " << c.status().message();
+    }
+  }
+
   {
     const std::string rtsp_audio = absl::GetFlag(FLAGS_rtsp_audio);
     if (rtsp_audio == "enable" || rtsp_audio == "disable") {
@@ -1612,6 +1658,16 @@ int main(int argc, char* argv[]) {
   if (alarm_notifier) {
     alarm_notifier->refresh_alarms();
     det_rec.set_alarm_notifier(alarm_notifier.get());
+  }
+  // Rings reach Ring alarms even when detections are not sent.
+  std::unique_ptr<onvif::AlarmNotifier> ring_notifier;
+  if (!alarm_notifier && !ring_keys.empty()) {
+    ring_notifier = std::make_unique<onvif::AlarmNotifier>(
+        absl::GetFlag(FLAGS_protect_url), &protect_user_id_provider, db_conn);
+    ring_notifier->refresh_alarms();
+    det_rec.set_ring_alarm_notifier(ring_notifier.get());
+    LOG(INFO) << "[ring] doorbell rings are sent to Ring alarms "
+                 "(--trigger_automations=false applies to detections only)";
   }
   if (motion_poller && alarm_notifier)
     motion_poller->set_alarm_notifier(alarm_notifier.get());
@@ -1847,6 +1903,7 @@ int main(int argc, char* argv[]) {
         absl::GetFlag(FLAGS_protect_url);
     healer->set_flag_drift_fn(
         [protect_url_for_drift, &protect_user_id_provider, cam_db, cam_log,
+         ring_camera_ids,
          first_party = first_party_managed_ids,
          excluded = std::set<std::string>(excluded_ids.begin(),
                                           excluded_ids.end())](
@@ -1905,6 +1962,18 @@ int main(int argc, char* argv[]) {
         } else {
           drift = onvif::describe_protect_flag_drift(
               body, first_party.count(cam_id) ? "" : db_json);
+        }
+        if (ring_camera_ids.count(cam_id) &&
+            !onvif::protect_reports_doorbell(body)) {
+          // Protect may also have saved its in-memory flags over ours.
+          auto flags = unifi::read_doorbell_flags({cam_id}, cam_db);
+          if (flags.ok() && !flags->empty() && !flags->begin()->second) {
+            (void)unifi::set_doorbell_flag({cam_id}, cam_db, cam_log);
+            LOG(WARNING) << "[healer] camera " << cam_id
+                         << " had lost isDoorbell in postgres; re-applied";
+          }
+          if (!drift.empty()) drift += ", ";
+          drift += "isDoorbell not loaded";
         }
         if (!drift.empty()) {
           LOG(WARNING) << "[healer] camera " << cam_id

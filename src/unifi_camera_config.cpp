@@ -998,6 +998,82 @@ read_smart_detect_flags(const std::vector<std::string>& camera_ids,
 }
 
 // ---------------------------------------------------------------------------
+// Doorbell flag (--ring_cameras)
+// ---------------------------------------------------------------------------
+
+absl::StatusOr<std::vector<std::string>> set_doorbell_flag(
+    const std::vector<std::string>& camera_ids,
+    const DbConfig& db,
+    CameraChangeLog* log) {
+  std::vector<std::string> changed;
+  if (camera_ids.empty()) return changed;
+
+  PgConn pg(db);
+  if (!pg.ok())
+    return absl::InternalError("unifi::set_doorbell_flag: " + pg.error());
+
+  const std::string ids = internal::pg_array(camera_ids);
+  const char* params[] = { ids.c_str() };
+  PGresult* res = onvif::pg::ExecParamsWithTimeout(pg.conn, 10'000,
+      "WITH old AS ("
+      "  SELECT id, COALESCE(\"featureFlags\"::jsonb->'isDoorbell',"
+      "                      'false'::jsonb) AS v "
+      "  FROM cameras c "
+      "  WHERE id = ANY($1::text[]) "
+      "    AND \"isThirdPartyCamera\" = true "
+      "    AND (to_jsonb(c)->>'isPairedWithAiPort') IS DISTINCT FROM 'true' "
+      "    AND COALESCE(\"featureFlags\"::jsonb->'isDoorbell', 'false'::jsonb)"
+      "        <> 'true'::jsonb "
+      "  FOR UPDATE) "
+      "UPDATE cameras "
+      "SET \"featureFlags\" = jsonb_set(\"featureFlags\"::jsonb, "
+      "      '{isDoorbell}', 'true'::jsonb)::json, "
+      "    \"updatedAt\" = NOW() "
+      "FROM old WHERE cameras.id = old.id "
+      "RETURNING cameras.id, old.v::text",
+      1, nullptr, params, nullptr, nullptr, 0);
+  if (PQresultStatus(res) != PGRES_TUPLES_OK) {
+    const std::string err = PQresultErrorMessage(res);
+    PQclear(res);
+    return absl::InternalError("unifi::set_doorbell_flag: " + err);
+  }
+  for (int i = 0; i < PQntuples(res); ++i) {
+    changed.push_back(PQgetvalue(res, i, 0));
+    if (log) {
+      log->record(changed.back(), "featureFlags.isDoorbell",
+                  PQgetvalue(res, i, 1), "true");
+    }
+  }
+  PQclear(res);
+  return changed;
+}
+
+absl::StatusOr<std::map<std::string, bool>> read_doorbell_flags(
+    const std::vector<std::string>& camera_ids,
+    const DbConfig& db) {
+  std::map<std::string, bool> out;
+  if (camera_ids.empty()) return out;
+  PgConn pg(db);
+  if (!pg.ok())
+    return absl::InternalError("unifi::read_doorbell_flags: " + pg.error());
+  const std::string ids = internal::pg_array(camera_ids);
+  const char* params[] = { ids.c_str() };
+  PGresult* res = onvif::pg::ExecParamsWithTimeout(pg.conn, 10'000,
+      "SELECT id, COALESCE(\"featureFlags\"::jsonb->>'isDoorbell', 'false') "
+      "FROM cameras WHERE id = ANY($1::text[])",
+      1, nullptr, params, nullptr, nullptr, 0);
+  if (PQresultStatus(res) != PGRES_TUPLES_OK) {
+    const std::string err = PQresultErrorMessage(res);
+    PQclear(res);
+    return absl::InternalError("unifi::read_doorbell_flags: " + err);
+  }
+  for (int i = 0; i < PQntuples(res); ++i)
+    out[PQgetvalue(res, i, 0)] = std::string(PQgetvalue(res, i, 1)) == "true";
+  PQclear(res);
+  return out;
+}
+
+// ---------------------------------------------------------------------------
 // AI Port pairing (issue #67)
 // ---------------------------------------------------------------------------
 
@@ -1353,6 +1429,16 @@ absl::StatusOr<int> rollback_camera_changes(
           "    )::json,"
           "    \"updatedAt\" = NOW() "
           "WHERE id = $2";
+      } else if (column == "featureFlags.isDoorbell") {
+        sql =
+          "UPDATE cameras "
+          "SET \"featureFlags\" = jsonb_set("
+          "      \"featureFlags\"::jsonb,"
+          "      '{isDoorbell}',"
+          "      $1::jsonb"
+          "    )::json,"
+          "    \"updatedAt\" = NOW() "
+          "WHERE id = $2";
       } else if (column == "thirdPartyCameraInfo.enableRtspAudio") {
         sql =
           "UPDATE cameras "
@@ -1376,6 +1462,8 @@ absl::StatusOr<int> rollback_camera_changes(
         val = orig.old_value;
       } else if (column == "featureFlags.hasSmartDetect") {
         val = "null";
+      } else if (column == "featureFlags.isDoorbell") {
+        val = "false";
       } else {
         val = "[]";
       }
@@ -1407,12 +1495,16 @@ absl::StatusOr<int> rollback_camera_changes(
       "UPDATE cameras "
       "SET \"featureFlags\" = jsonb_set("
       "      jsonb_set("
-      "        \"featureFlags\"::jsonb,"
-      "        '{smartDetectTypes}',"
-      "        '[]'::jsonb"
+      "        jsonb_set("
+      "          \"featureFlags\"::jsonb,"
+      "          '{smartDetectTypes}',"
+      "          '[]'::jsonb"
+      "        ),"
+      "        '{hasSmartDetect}',"
+      "        'null'::jsonb"
       "      ),"
-      "      '{hasSmartDetect}',"
-      "      'null'::jsonb"
+      "      '{isDoorbell}',"
+      "      'false'::jsonb"
       "    )::json,"
       "    \"smartDetectSettings\" = '{\"objectTypes\":[]}'::json,"
       "    \"smartDetectZones\" = '[]'::json,"

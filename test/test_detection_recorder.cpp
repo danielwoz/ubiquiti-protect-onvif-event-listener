@@ -80,6 +80,7 @@
 #include "onvif_listener.hpp"
 #include "pg_util.hpp"
 #include "protect_version.hpp"
+#include "util.hpp"
 #include "ubv_thumbnail.hpp"
 #include "camera_emulators.hpp"
 #include "onvif_camera_emulator.hpp"
@@ -524,6 +525,14 @@ struct MockBackend : onvif::DetectionRecorder::IDbBackend {
   std::vector<SdtRow>     sdts;
   std::vector<ThumbRow>   thumbs;
   std::vector<SdaRow>     sdas;
+  struct RingRow {
+    std::string id;
+    std::string camera_ip;
+    std::string thumb_id;
+    uint64_t    start_ms{0};
+    uint64_t    end_ms{0};
+  };
+  std::vector<RingRow>    rings;
   std::map<std::string, int> labels;      // name -> simulated lid
   int                        next_lid{0};
   std::vector<DetLabelRow>   det_labels;
@@ -555,6 +564,13 @@ struct MockBackend : onvif::DetectionRecorder::IDbBackend {
     events.push_back({id, camera_ip, sdt_json, thumb_id, ts_ms, false, 0});
     last_event_metadata          = metadata;
     last_event_thumb_fullfov_id  = thumb_fullfov_id;
+  }
+
+  void insert_ring_event(const std::string& id, uint64_t start_ms,
+                         uint64_t end_ms, const std::string& camera_ip,
+                         const std::string& thumb_id,
+                         const std::string& /*now_str*/) override {
+    rings.push_back({id, camera_ip, thumb_id, start_ms, end_ms});
   }
 
   std::map<std::string, std::string> sdo_attributes;
@@ -4321,6 +4337,77 @@ static void test_default_object_type_motion_nanodet(
         "as person");
 }
 
+// --ring_cameras: the Reolink doorbell press (Visitor) on a ring camera is
+// recorded as a ring event with a thumbnail, not a person; a repeat press
+// within the debounce window and the release are ignored.  On a camera that
+// is not a ring camera the press stays a person detection.
+static onvif::OnvifEvent make_visitor_event(const std::string& ip, bool state,
+                                            const std::string& op = "Changed") {
+  onvif::OnvifEvent e;
+  e.camera_ip   = ip;
+  e.topic       = "tns1:RuleEngine/MyRuleDetector/Visitor";
+  e.event_time  = "2026-12-23T16:00:00Z";
+  e.property_op = op;
+  e.data["State"] = state ? "true" : "false";
+  return e;
+}
+
+static void test_ring_cameras(const std::string& ubv_dir) {
+  SnapshotSyntheticEmulator cam("192.168.1.251", {},
+      load_file(source_dir() + "testdata/snapshot_108.jpg"));
+  cam.start();
+  const std::string ip = cam.local_address();
+
+  auto run = [&](bool ring_camera, std::vector<onvif::OnvifEvent> evs,
+                 MockBackend** out) {
+    auto backend = std::make_unique<MockBackend>();
+    *out = backend.get();
+    auto rec_or =
+        onvif::DetectionRecorder::CreateWithBackend(std::move(backend));
+    CHECK(rec_or.ok(), "ring: CreateWithBackend failed");
+    auto rec = std::move(*rec_or);
+    rec->set_ubv_dir(ubv_dir);
+    rec->set_coalesce_window(0);
+    // Keyed by bare host, as users write it; the event key carries a port.
+    if (ring_camera)
+      rec->set_ring_cameras({onvif::util::host_without_port(ip)});
+    onvif::CameraConfig cfg;
+    cfg.ip           = ip;
+    cfg.user         = "admin";
+    cfg.password     = "password";
+    cfg.snapshot_url = cam.snapshot_url();
+    rec->set_snapshot(cfg);
+    for (const auto& e : evs) rec->on_event(e);
+    return rec;
+  };
+
+  MockBackend* b = nullptr;
+  auto r1 = run(true,
+                {make_visitor_event(ip, false, "Initialized"),
+                 make_visitor_event(ip, true), make_visitor_event(ip, false),
+                 make_visitor_event(ip, true)},
+                &b);
+  CHECK(b->rings.size() == 1,
+        "ring: expected one ring (initial state, release and repeat "
+        "ignored), got " + std::to_string(b->rings.size()));
+  CHECK(b->events.empty(), "ring: a press must not become a detection");
+  CHECK(b->sdos.empty(), "ring: a press must not write a person object");
+  if (!b->rings.empty()) {
+    CHECK(b->rings[0].camera_ip == ip, "ring: wrong camera");
+    CHECK(b->rings[0].end_ms >= b->rings[0].start_ms, "ring: end < start");
+    CHECK(b->thumbs.size() == 1 && b->thumbs[0].event_id == b->rings[0].id &&
+              b->thumbs[0].id == b->rings[0].thumb_id,
+          "ring: thumbnail written for the ring event");
+  }
+
+  MockBackend* b2 = nullptr;
+  auto r2 = run(false, {make_visitor_event(ip, true),
+                        make_visitor_event(ip, false)}, &b2);
+  CHECK(b2->rings.empty(), "ring: not a ring camera, no ring");
+  CHECK(b2->events.size() == 1 && b2->events[0].sdt_json == "[\"person\"]",
+        "ring: not a ring camera, the press stays a person detection");
+}
+
 // A field rule whose name carries no class is refined by NanoDet-M, as
 // generic motion is; a class the camera sends is kept.  Under
 // default_object_type=motion a field rule NanoDet-M cannot classify is
@@ -5081,6 +5168,8 @@ int main() {
            [&] { test_default_object_type_motion_nanodet(dir()); });
   run_test("field_rule_nanodet",
            [&] { test_field_rule_nanodet(dir()); });
+  run_test("ring_cameras",
+           [&] { test_ring_cameras(dir()); });
   run_test("uos_notify_payload_and_retry",
            [] { test_uos_notify_payload_and_retry(); });
   run_test("momentary_does_not_close_stateful_event",

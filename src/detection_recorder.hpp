@@ -285,6 +285,18 @@ class DetectionRecorder {
   /// turns the same behaviour on.  Default false.
   void set_drop_unclassified_motion(bool drop);
 
+  /// Cameras (ONVIF host[:port] or bare host, as the other per-camera
+  /// settings) whose doorbell button -- Reolink's
+  /// RuleEngine/MyRuleDetector/Visitor -- is recorded as a Protect ring
+  /// event and handed to UniFi OS as a ring for Ring alarms, instead of a
+  /// person detection.  Empty (default) = off.
+  void set_ring_cameras(const std::vector<std::string>& camera_keys);
+
+  /// Alarm notifier used for rings only.  Lets rings reach Protect's Ring
+  /// alarms when detections are not sent (--trigger_automations=false).
+  /// When unset, rings use the set_alarm_notifier() one, if any.
+  void set_ring_alarm_notifier(AlarmNotifier* notifier);
+
   /// When enabled, thumbnail IDs use the MSR "{MAC}-{timestamp_ms}" format
   /// (length != 24) matching the native Protect convention, instead of the
   /// default 24-char hex format.  Both formats are always written to the DB
@@ -416,6 +428,15 @@ class DetectionRecorder {
                               const std::string& now_str,
                               const std::string& metadata = "",
                               const std::string& thumb_fullfov_id = "") = 0;
+
+    /// Insert a doorbell ring row into events (type 'ring', no smart
+    /// detect types), as Protect writes for its own doorbells.  Default impl is a no-op.
+    virtual void insert_ring_event(const std::string& /*id*/,
+                                   uint64_t           /*start_ms*/,
+                                   uint64_t           /*end_ms*/,
+                                   const std::string& /*camera_ip*/,
+                                   const std::string& /*thumb_id*/,
+                                   const std::string& /*now_str*/) {}
 
     /// Insert one row into smartDetectObjectAreas.  Only called on Protect
     /// 7.1+ where the UI uses this table for the bbox overlay.  Default impl
@@ -786,6 +807,25 @@ class DetectionRecorder {
   // Emit the hourly aggregate line if a window has elapsed.  Safe to call
   // from on_event() from any camera thread.
   void maybe_emit_hourly_stats();
+
+  // --- Doorbell rings (--ring_cameras) ---
+  static constexpr uint64_t kRingDebounceMs = 10000;
+  // Keyed like the other per-camera settings; value unused.
+  std::map<std::string, bool> ring_cameras_;            // protected by mu_
+  std::map<std::string, uint64_t> last_ring_ms_;        // protected by mu_
+  AlarmNotifier* ring_alarm_notifier_{nullptr};         // protected by mu_
+  bool is_ring_camera_locked(const std::string& camera_ip) const;
+  // Record a doorbell press as a ring event and hand it to Ring alarms.
+  void record_ring(const OnvifEvent& ev);
+  // Write @p snapshot to the camera's UBV file and the thumbnails table.
+  // Caller holds mu_.
+  void store_local_thumbnail_locked(const std::string& camera_ip,
+                                    const std::string& cam_mac,
+                                    const std::string& ubv_dir,
+                                    const std::string& thumb_id,
+                                    const std::string& event_id,
+                                    uint64_t ts_ms, const std::string& now_str,
+                                    const std::vector<unsigned char>& snapshot);
 };
 
 /// Replace the path of a camera's advertised snapshot URL, keeping its
