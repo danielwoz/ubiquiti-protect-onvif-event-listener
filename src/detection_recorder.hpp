@@ -285,6 +285,22 @@ class DetectionRecorder {
   /// turns the same behaviour on.  Default false.
   void set_drop_unclassified_motion(bool drop);
 
+  /// Stationary-object suppression for NanoDet-M classification of events
+  /// that carry no camera class (generic motion, classless line / field
+  /// rules).  When enabled, a frame from @p offset_ms before the event is
+  /// fetched from Protect's recording and every detection that overlaps a
+  /// same-type detection in it (IoU >= @p iou) is discarded as
+  /// stationary -- e.g. a parked car.  If nothing is left the event is
+  /// unclassified, so --drop_unclassified_motion drops it.  Needs the
+  /// Protect URL and user id provider; without them, or if the earlier
+  /// frame can't be fetched, classification proceeds without it.
+  /// Default off.
+  /// @p min_confidence is the detection threshold used on the baseline
+  /// frame; below the normal threshold so an object NanoDet-M only weakly
+  /// sees (e.g. a car at the frame edge) still counts as already there.
+  void set_baseline_suppression(bool enable, uint32_t offset_ms, float iou,
+                                float min_confidence = 0.2f);
+
   /// When enabled, thumbnail IDs use the MSR "{MAC}-{timestamp_ms}" format
   /// (length != 24) matching the native Protect convention, instead of the
   /// default 24-char hex format.  Both formats are always written to the DB
@@ -578,6 +594,10 @@ class DetectionRecorder {
   //   (start - pre_buffer) .. (start + momentary + post_buffer).
   uint64_t momentary_event_ms_{4000};
   bool     drop_unclassified_motion_{false};
+  bool     baseline_suppression_{false};
+  uint32_t baseline_offset_ms_{5000};
+  float    baseline_iou_{0.5f};
+  float    baseline_min_confidence_{0.2f};
 
   // Snapshot info per camera IP -- written before run(), read-only after.
   std::map<std::string, SnapshotInfo> snapshot_info_;

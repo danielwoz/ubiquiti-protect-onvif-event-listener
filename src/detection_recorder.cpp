@@ -42,6 +42,7 @@
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/synchronization/mutex.h"
+#include "baseline_filter.hpp"
 #include "contention_profiler.hpp"
 #include "event_enricher.hpp"
 #include "pg_util.hpp"
@@ -1979,6 +1980,17 @@ void DetectionRecorder::set_drop_unclassified_motion(bool drop) {
   drop_unclassified_motion_ = drop;
 }
 
+void DetectionRecorder::set_baseline_suppression(bool enable,
+                                                 uint32_t offset_ms,
+                                                 float iou,
+                                                 float min_confidence) {
+  absl::MutexLock lk(&mu_);
+  baseline_suppression_ = enable;
+  baseline_offset_ms_ = offset_ms;
+  baseline_iou_ = iou;
+  baseline_min_confidence_ = min_confidence;
+}
+
 void DetectionRecorder::set_momentary_event_sec(uint32_t sec) {
   absl::MutexLock lk(&mu_);
   momentary_event_ms_ = static_cast<uint64_t>(sec) * 1000;
@@ -2170,6 +2182,10 @@ void DetectionRecorder::on_event(const OnvifEvent& ev) {
     const object_detect::ObjectDetector* det_ptr;
     bool det_override;
     bool drop_unclassified;
+    bool baseline_enabled = false;
+    uint32_t baseline_offset_ms = 0;
+    float baseline_iou = 0.5f;
+    float baseline_min_conf = 0.2f;
     AlarmNotifier* alarm_notif;
     MsrClient* msr;
     bool msr_drop_on_failure;
@@ -2296,6 +2312,10 @@ void DetectionRecorder::on_event(const OnvifEvent& ev) {
       det_override = detect_override_;
       drop_unclassified = drop_unclassified_motion_ ||
                           default_object_type_ == kMotionObjectType;
+      baseline_enabled   = baseline_suppression_;
+      baseline_offset_ms = baseline_offset_ms_;
+      baseline_iou       = baseline_iou_;
+      baseline_min_conf  = baseline_min_confidence_;
       alarm_notif  = alarm_notifier_;
       msr          = msr_client_;
       msr_drop_on_failure = msr_drop_on_failure_;
@@ -2419,8 +2439,43 @@ void DetectionRecorder::on_event(const OnvifEvent& ev) {
           const jpeg_crop::BoundingBox* onvif_bbox =
               (ev.bbox && !det_override) ? &*ev.bbox : nullptr;
           std::optional<object_detect::Detection> det_result;
-          if (det_ptr && (!onvif_bbox || det_override))
+          // Stationary-object suppression only matters when NanoDet-M picks
+          // the class (no camera class, no per-camera override); otherwise
+          // its result is used for the crop alone.
+          const bool use_baseline =
+              baseline_enabled && det->from_fallback &&
+              cam_override_type.empty() && !protect_url_copy.empty() &&
+              protect_user_id_provider_copy && !cam_uuid.empty();
+          if (det_ptr && (!onvif_bbox || det_override) && use_baseline) {
+            const auto current = det_ptr->detect_all(snapshot);
+            if (!current.empty()) {
+              const uint64_t base_ts =
+                  ts_ms > baseline_offset_ms ? ts_ms - baseline_offset_ms : 0;
+              auto base_jpeg = fetch_via_protect(protect_url_copy,
+                                                 protect_user_id_provider_copy,
+                                                 cam_uuid, base_ts);
+              if (!base_jpeg.empty() && looks_like_jpeg(base_jpeg)) {
+                const auto base =
+                    det_ptr->detect_all(base_jpeg, baseline_min_conf);
+                const auto kept =
+                    object_detect::suppress_baseline(current, base, baseline_iou);
+                LOG(INFO) << '[' << ev.camera_ip << "] baseline: "
+                          << current.size() << " detection(s), "
+                          << base.size() << " in frame -"
+                          << baseline_offset_ms << "ms, "
+                          << (current.size() - kept.size())
+                          << " suppressed as stationary";
+                det_result = object_detect::best_detection(kept);
+              } else {
+                log_first_per_camera(ev.camera_ip, "baseline_failed",
+                    "baseline frame from Protect unavailable; classifying "
+                    "without stationary-object suppression");
+                det_result = object_detect::best_detection(current);
+              }
+            }
+          } else if (det_ptr && (!onvif_bbox || det_override)) {
             det_result = det_ptr->detect(snapshot);
+          }
           const jpeg_crop::BoundingBox* det_bbox =
               det_result ? &det_result->bbox : nullptr;
           if (onvif_bbox) {

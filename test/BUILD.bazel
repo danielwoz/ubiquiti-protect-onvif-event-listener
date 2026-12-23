@@ -21,6 +21,15 @@ cc_test(
 )
 
 cc_test(
+    name = "test_baseline_filter",
+    srcs = ["test_baseline_filter.cpp"],
+    # object_detect pulls in static NCNN; link statically like the other
+    # detector tests.
+    linkstatic = True,
+    deps = ["//:baseline_filter"],
+)
+
+cc_test(
     name = "test_ntp_server",
     srcs = ["test_ntp_server.cpp"],
     deps = ["//:ntp_server"],

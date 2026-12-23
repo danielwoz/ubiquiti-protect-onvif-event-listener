@@ -4321,6 +4321,116 @@ static void test_default_object_type_motion_nanodet(
         "as person");
 }
 
+// Fake Protect for --baseline_suppression: serves one JPEG at
+// GET /api/cameras/<id>/snapshot (the ts query is stripped by the HTTP
+// layer) and counts the requests.
+class ProtectSnapshotEmulator : public OnvifCameraEmulator {
+ public:
+  explicit ProtectSnapshotEmulator(std::vector<unsigned char> jpeg)
+    : OnvifCameraEmulator("127.0.0.1"), jpeg_(std::move(jpeg)) {}
+  std::string base_url() const {
+    return "http://127.0.0.1:" + std::to_string(port());
+  }
+  int calls() const { return calls_.load(); }
+  std::string last_path() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return last_path_;
+  }
+
+ protected:
+  std::pair<int, std::string> handle(const std::string& path,
+                                     const std::string& /*soap_action*/,
+                                     const std::string& /*body*/) override {
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      last_path_ = path;
+    }
+    ++calls_;
+    if (path.rfind("/api/cameras/", 0) == 0 &&
+        path.size() > 9 && path.compare(path.size() - 9, 9, "/snapshot") == 0)
+      return {200, std::string(reinterpret_cast<const char*>(jpeg_.data()),
+                               jpeg_.size())};
+    return {404, "not found"};
+  }
+
+ private:
+  std::vector<unsigned char> jpeg_;
+  std::atomic<int> calls_{0};
+  mutable std::mutex mu_;
+  std::string last_path_;
+};
+
+// --baseline_suppression: a vehicle NanoDet-M finds in the event snapshot
+// is discarded when the same vehicle is in the frame Protect returns for a
+// few seconds earlier (a parked car), so under default_object_type=motion
+// the event is not recorded.  With an empty earlier frame, with Protect
+// unreachable, or with the feature off, the vehicle is recorded as before.
+static void test_baseline_suppression(const std::string& ubv_dir) {
+  auto detector = load_nanodet();
+  if (!detector) {
+    std::cout << "  (skipped: NANODET_PARAM / NANODET_BIN not set)\n";
+    return;
+  }
+  const auto car_jpeg =
+      load_file(source_dir() + "testdata/security_cam_vehicle.jpg");
+  const auto empty_jpeg = load_file(source_dir() + "testdata/snapshot_108.jpg");
+  SnapshotSyntheticEmulator cam("192.168.1.250", {}, car_jpeg);
+  cam.start();
+  ProtectSnapshotEmulator protect_same(car_jpeg);
+  ProtectSnapshotEmulator protect_empty(empty_jpeg);
+  protect_same.start();
+  protect_empty.start();
+  onvif::ProtectUserIdProvider uid("test-user-id", "");
+
+  // Runs one generic motion event; returns the recorded smartDetectTypes
+  // JSON, or "" when nothing was recorded.
+  auto run = [&](bool enable, const std::string& protect_url) {
+    auto backend = std::make_unique<MockBackend>();
+    MockBackend* bptr = backend.get();
+    auto rec_or =
+        onvif::DetectionRecorder::CreateWithBackend(std::move(backend));
+    CHECK(rec_or.ok(), "baseline: CreateWithBackend failed");
+    onvif::DetectionRecorder& recorder = **rec_or;
+    recorder.set_ubv_dir(ubv_dir);
+    recorder.set_coalesce_window(0);
+    recorder.set_detector(detector.get());
+    recorder.set_default_object_type("motion");
+    recorder.set_protect_snapshot_source(protect_url, &uid);
+    recorder.set_baseline_suppression(enable, 5000, 0.5f);
+    onvif::CameraConfig cfg;
+    cfg.ip           = cam.local_address();
+    cfg.id           = "0123456789abcdef01234567";
+    cfg.user         = "admin";
+    cfg.password     = "password";
+    cfg.snapshot_url = cam.snapshot_url();
+    recorder.set_snapshot(cfg);
+    recorder.on_event(make_cell_motion_event(cam.local_address()));
+    return bptr->events.empty() ? std::string() : bptr->events[0].sdt_json;
+  };
+
+  CHECK(run(true, protect_same.base_url()).empty(),
+        "baseline: a vehicle also in the earlier frame must be suppressed");
+  CHECK(protect_same.calls() == 1,
+        "baseline: expected one baseline fetch, got " +
+            std::to_string(protect_same.calls()));
+  CHECK(protect_same.last_path() ==
+            "/api/cameras/0123456789abcdef01234567/snapshot",
+        "baseline: fetched wrong path " + protect_same.last_path());
+
+  CHECK(run(true, protect_empty.base_url()) == "[\"vehicle\"]",
+        "baseline: a vehicle absent from the earlier frame must be kept");
+
+  // Nothing listens on port 1: fall back to classifying without it.
+  CHECK(run(true, "http://127.0.0.1:1") == "[\"vehicle\"]",
+        "baseline: an unreachable Protect must not drop the detection");
+
+  const int before = protect_same.calls();
+  CHECK(run(false, protect_same.base_url()) == "[\"vehicle\"]",
+        "baseline: disabled must behave as before");
+  CHECK(protect_same.calls() == before,
+        "baseline: disabled must not fetch a baseline frame");
+}
+
 // A field rule whose name carries no class is refined by NanoDet-M, as
 // generic motion is; a class the camera sends is kept.  Under
 // default_object_type=motion a field rule NanoDet-M cannot classify is
@@ -5081,6 +5191,8 @@ int main() {
            [&] { test_default_object_type_motion_nanodet(dir()); });
   run_test("field_rule_nanodet",
            [&] { test_field_rule_nanodet(dir()); });
+  run_test("baseline_suppression",
+           [&] { test_baseline_suppression(dir()); });
   run_test("uos_notify_payload_and_retry",
            [] { test_uos_notify_payload_and_retry(); });
   run_test("momentary_does_not_close_stateful_event",

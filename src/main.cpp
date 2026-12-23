@@ -427,6 +427,27 @@ ABSL_FLAG(bool, drop_unclassified_motion, false,
     "crossings and field rules are unaffected. Useful with "
     "Reolink/other AI cameras that also emit noisy basic-motion events. "
     "--default_object_type=motion does the same. Default false.");
+ABSL_FLAG(bool, baseline_suppression, false,
+    "Stationary-object suppression for NanoDet-M on events that carry no "
+    "camera class (generic motion, classless line / field rules). A frame "
+    "from --baseline_offset_ms before the event is fetched from Protect's "
+    "recording, and any detection overlapping a same-type detection in it "
+    "(IoU >= --baseline_iou) is discarded as stationary, so a parked car "
+    "no longer turns rain or glare into a 'vehicle' event. If nothing is "
+    "left the event is unclassified (and dropped with "
+    "--drop_unclassified_motion). Default false.");
+ABSL_FLAG(uint32_t, baseline_offset_ms, 5000,
+    "How far before the event (after pre-buffer) to take the baseline frame "
+    "for --baseline_suppression. Default 5000.");
+ABSL_FLAG(double, baseline_iou, 0.5,
+    "Box overlap (intersection over union, 0-1] at which a detection counts "
+    "as the same stationary object as one in the baseline frame. Default "
+    "0.5.");
+ABSL_FLAG(double, baseline_min_confidence, 0.2,
+    "NanoDet-M confidence threshold for the --baseline_suppression frame. "
+    "Lower than the normal 0.35 so an object the detector only weakly sees "
+    "(a car at the frame edge, at night) still counts as already present. "
+    "Default 0.2.");
 ABSL_FLAG(bool, motion_push, true,
     "Reactive motion polling via Postgres LISTEN/NOTIFY. When true "
     "(default), motion_poller installs an AFTER-INSERT trigger on the "
@@ -1132,6 +1153,28 @@ int main(int argc, char* argv[]) {
   det_rec.set_momentary_event_sec(momentary_sec);
   det_rec.set_drop_unclassified_motion(
       absl::GetFlag(FLAGS_drop_unclassified_motion));
+  {
+    double iou = absl::GetFlag(FLAGS_baseline_iou);
+    if (!(iou > 0.0 && iou <= 1.0)) {
+      LOG(WARNING) << "[detect] --baseline_iou=" << iou
+                   << " out of range (0,1]; using 0.5";
+      iou = 0.5;
+    }
+    double min_conf = absl::GetFlag(FLAGS_baseline_min_confidence);
+    if (!(min_conf > 0.0 && min_conf <= 1.0)) {
+      LOG(WARNING) << "[detect] --baseline_min_confidence=" << min_conf
+                   << " out of range (0,1]; using 0.2";
+      min_conf = 0.2;
+    }
+    const bool baseline = absl::GetFlag(FLAGS_baseline_suppression);
+    det_rec.set_baseline_suppression(
+        baseline, absl::GetFlag(FLAGS_baseline_offset_ms),
+        static_cast<float>(iou), static_cast<float>(min_conf));
+    if (baseline)
+      LOG(INFO) << "[detect] baseline suppression on (offset="
+                << absl::GetFlag(FLAGS_baseline_offset_ms)
+                << "ms iou=" << iou << " min_confidence=" << min_conf << ")";
+  }
 
   // Object types.  An unknown type is reported and recorded as person.
   std::string default_object_type = runtime_config::NormalizeObjectType(
