@@ -4410,6 +4410,33 @@ static void test_ring_cameras(const std::string& ubv_dir) {
         "ring: not a ring camera, the press stays a person detection");
 }
 
+// The doorbell button does not mark a camera as doing its own detection,
+// so its basic motion is still classified after a ring.
+static void test_ring_keeps_motion(const std::string& ubv_dir) {
+  SnapshotSyntheticEmulator cam("192.168.1.252", {},
+      load_file(source_dir() + "testdata/snapshot_108.jpg"));
+  cam.start();
+  const std::string ip = cam.local_address();
+  auto backend = std::make_unique<MockBackend>();
+  MockBackend* b = backend.get();
+  auto rec_or = onvif::DetectionRecorder::CreateWithBackend(std::move(backend));
+  CHECK(rec_or.ok(), "ring_motion: CreateWithBackend failed");
+  auto rec = std::move(*rec_or);
+  rec->set_ubv_dir(ubv_dir);
+  rec->set_coalesce_window(0);
+  rec->set_ring_cameras({ip});
+  onvif::CameraConfig cfg;
+  cfg.ip = ip;
+  cfg.snapshot_url = cam.snapshot_url();
+  rec->set_snapshot(cfg);
+  rec->on_event(make_visitor_event(ip, true));
+  rec->on_event(make_cell_motion_event(ip));
+  CHECK(b->rings.size() == 1, "ring_motion: expected the ring");
+  CHECK(b->events.size() == 1,
+        "ring_motion: motion after a ring must still be recorded, got " +
+            std::to_string(b->events.size()) + " events");
+}
+
 // A field rule whose name carries no class is refined by NanoDet-M, as
 // generic motion is; a class the camera sends is kept.  Under
 // default_object_type=motion a field rule NanoDet-M cannot classify is
@@ -5172,6 +5199,8 @@ int main() {
            [&] { test_field_rule_nanodet(dir()); });
   run_test("ring_cameras",
            [&] { test_ring_cameras(dir()); });
+  run_test("ring_keeps_motion",
+           [&] { test_ring_keeps_motion(dir()); });
   run_test("uos_notify_payload_and_retry",
            [] { test_uos_notify_payload_and_retry(); });
   run_test("momentary_does_not_close_stateful_event",

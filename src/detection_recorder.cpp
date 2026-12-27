@@ -220,6 +220,9 @@ constexpr StateTopic kStateTopics[] = {
 // scenarios carry no "active" and are not alarms, so a camera configured
 // only for counts keeps its basic motion events.
 bool is_ai_capable_topic(const OnvifEvent& ev) {
+  // The doorbell button is not object classification: a doorbell whose
+  // own AI detection is off still sends it, and must keep its motion.
+  if (ev.topic == kVisitorTopic) return false;
   for (const auto& st : kStateTopics)
     if (ev.topic == st.topic) return true;
   return ev.topic == "tns1:RuleEngine/FieldDetector/ObjectsInside" ||
