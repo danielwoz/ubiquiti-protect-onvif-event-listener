@@ -995,6 +995,8 @@ void AlarmNotifier::record_history(const AutomationEntry& automation,
 namespace {
 
 constexpr char kObjectTriggerPrefix[] = "protect:objects.";
+// Protect's Ring trigger; a ring from a doorbell camera fires it.
+constexpr char kRingTrigger[] = "protect:activity.ring";
 constexpr size_t kObjectTriggerPrefixLen = sizeof(kObjectTriggerPrefix) - 1;
 
 // Non-negative integer at j[pos], quoted ("10") or not (10); -1 if neither.
@@ -1049,6 +1051,7 @@ std::string AlarmNotifier::normalize_mac(const std::string& mac) {
 }
 
 const char* AlarmNotifier::default_scope_key(const std::string& obj_type) {
+  if (obj_type == "ring") return "scope_all_doorbells";
   return obj_type == "package" ? "scope_all_smart_cameras_with_package"
                                : "scope_all_smart_cameras_with_zones";
 }
@@ -1094,8 +1097,12 @@ bool AlarmNotifier::parse_uos_alarms(const std::string& json,
           preconditions += id;
           return;
         }
-        if (!object) return;
-        const std::string type = id.substr(kObjectTriggerPrefixLen);
+        // A Ring trigger is matched like an object trigger of type "ring",
+        // but does not count as one when deciding Global vs Local.
+        const bool ring = id == kRingTrigger;
+        if (!object && !ring) return;
+        const std::string type =
+            ring ? std::string("ring") : id.substr(kObjectTriggerPrefixLen);
         const size_t items =
             member(json, member(json, member(json, tp, "data"), "count"),
                    "items");
@@ -1198,7 +1205,12 @@ std::string AlarmNotifier::build_uos_events(
     p += ",\"device\":";         p += json_str(mac);
     p += ",\"eventId\":";        p += json_str(event_id);
     p += ",\"timestamp\":";      p += ts_buf;
-    if (!camera_id.empty()) {
+    if (!camera_id.empty() && obj_type == "ring") {
+      p += ",\"sourceEvent\":{\"type\":\"ring\"";
+      p += ",\"camera\":";       p += json_str(camera_id);
+      p += ",\"start\":";        p += ts_buf;
+      p += "}";
+    } else if (!camera_id.empty()) {
       p += ",\"sourceEvent\":{\"type\":\"smartDetectZone\"";
       p += ",\"camera\":";       p += json_str(camera_id);
       p += ",\"start\":";        p += ts_buf;

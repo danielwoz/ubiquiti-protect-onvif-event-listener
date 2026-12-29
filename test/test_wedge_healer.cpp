@@ -408,6 +408,18 @@ int main() {
   }
 
   // Protect flag drift parser (#34, #58).
+  // --ring_cameras: Protect has loaded isDoorbell only when it reports true.
+  {
+    using onvif::protect_reports_doorbell;
+    assert(protect_reports_doorbell(
+        R"({"name":"Door","featureFlags":{"isDoorbell":true}})"));
+    assert(!protect_reports_doorbell(
+        R"({"featureFlags":{"isDoorbell":false}})"));
+    assert(!protect_reports_doorbell(R"({"featureFlags":{}})"));
+    // A camera named after the key cannot fake it.
+    assert(!protect_reports_doorbell(
+        R"({"name":"isDoorbell","featureFlags":{"isDoorbell":false}})"));
+  }
   {
     using onvif::describe_protect_flag_drift;
     const std::string synced =

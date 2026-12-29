@@ -1384,6 +1384,55 @@ static void test_uos_alarm_parsing() {
         "MAC normalised to upper-case hex without separators");
 }
 
+// --ring_cameras: Protect's Ring trigger (protect:activity.ring) fires on a
+// "ring" event filed under scope_all_doorbells, with a ring sourceEvent.
+// It does not count as an object trigger for the Global/Local decision.
+static void test_uos_ring_trigger() {
+  std::vector<AlarmNotifierTest::UosAlarm> alarms;
+  check(AlarmNotifierTest::parse_uos(
+            "[" +
+                uos_alarm("a-ring", "Ring",
+                          "[[" + trig("protect:activity.ring") + "]]",
+                          R"({"mode":"include","data":)"
+                          R"({"scope_all_doorbells":["ALL_ITEMS"]}})") +
+                "," +
+                uos_alarm("a-motion", "Motion",
+                          "[[" + trig("protect:activity.motionCamera") + "]]",
+                          R"({"mode":"include","data":)"
+                          R"({"scope_all_motion_cameras":["ALL_ITEMS"]}})") +
+                "]",
+            &alarms),
+        "ring alarm list parses");
+  const auto* ring = find_alarm(alarms, "a-ring");
+  check(ring && ring->fire_types == std::set<std::string>{"ring"},
+        "Ring trigger fires on a ring");
+  check(ring && !ring->has_object_trigger,
+        "Ring trigger is not an object trigger");
+  const auto* motion = find_alarm(alarms, "a-motion");
+  check(motion && motion->fire_types.empty(),
+        "other activity triggers are still not sent");
+  if (!ring) return;
+  const std::string body = AlarmNotifierTest::uos_events(
+      {*ring}, "ring", kMockMac, kMockCameraId, "ev-ring", 1234);
+  check(body.find(R"("id":"ring")") != std::string::npos,
+        "ring event id");
+  check(body.find(R"("scope_all_doorbells":")" + std::string(kMockMac)) !=
+            std::string::npos,
+        "ring filed under the alarm's doorbell scope");
+  check(body.find(R"("sourceEvent":{"type":"ring","camera":")") !=
+            std::string::npos,
+        "ring sourceEvent type");
+  check(body.find("smartDetectTypes") == std::string::npos,
+        "ring sourceEvent has no smartDetectTypes");
+  // An alarm without its own scope uses the doorbell default.
+  AlarmNotifierTest::UosAlarm bare = *ring;
+  bare.scope_keys.clear();
+  const std::string b2 = AlarmNotifierTest::uos_events(
+      {bare}, "ring", kMockMac, kMockCameraId, "ev-ring", 1234);
+  check(b2.find(R"("scope_all_doorbells":")") != std::string::npos,
+        "ring default scope key is scope_all_doorbells");
+}
+
 static void test_uos_payload_golden() {
   AlarmNotifierTest::UosAlarm a;
   a.id = "01a1816a-0000-7000-8000-000000000001";
@@ -2159,6 +2208,7 @@ int main() {
   test_mode_decision();
   test_uos_alarm_parsing();
   test_uos_payload_golden();
+  test_uos_ring_trigger();
   test_global_notify();
   test_global_plate_trigger();
   test_local_plate_trigger();

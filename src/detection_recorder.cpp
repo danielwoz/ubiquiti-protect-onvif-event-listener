@@ -186,6 +186,9 @@ std::string axis_object_id_from_event(const OnvifEvent& ev) {
   return id;
 }
 
+// Reolink doorbells publish their button press on this topic.
+constexpr char kVisitorTopic[] = "tns1:RuleEngine/MyRuleDetector/Visitor";
+
 // The State-shaped AI topics.  Every one of these carries a single
 // data["State"] = "true"|"false" and maps to a fixed object type, so they
 // differ only in two strings -- previously eight near-identical five-line
@@ -217,6 +220,9 @@ constexpr StateTopic kStateTopics[] = {
 // scenarios carry no "active" and are not alarms, so a camera configured
 // only for counts keeps its basic motion events.
 bool is_ai_capable_topic(const OnvifEvent& ev) {
+  // The doorbell button is not object classification: a doorbell whose
+  // own AI detection is off still sends it, and must keep its motion.
+  if (ev.topic == kVisitorTopic) return false;
   for (const auto& st : kStateTopics)
     if (ev.topic == st.topic) return true;
   return ev.topic == "tns1:RuleEngine/FieldDetector/ObjectsInside" ||
@@ -1290,6 +1296,31 @@ struct PgBackend final : DetectionRecorder::IDbBackend {
       9, params);
   }
 
+  void insert_ring_event(const std::string& id,
+                         uint64_t           start_ms,
+                         uint64_t           end_ms,
+                         const std::string& camera_ip,
+                         const std::string& thumb_id,
+                         const std::string& now_str) override {
+    const std::string& cam_id = camera_id(camera_ip);
+    const std::string  start  = std::to_string(start_ms);
+    const std::string  end    = std::to_string(end_ms);
+    const char* params[] = {
+      id.c_str(), start.c_str(), end.c_str(), cam_id.c_str(),
+      thumb_id.c_str(), now_str.c_str(), now_str.c_str()
+    };
+    // Same shape as Protect's own ring rows: no smart-detect types, score 0.
+    // The source marker identifies the row as ours; the orphan purges and
+    // coalescing only touch smartDetectZone rows, so they leave it alone.
+    exec_params(
+      "INSERT INTO events"
+      " (id, type, start, \"end\", \"cameraId\", score, \"smartDetectTypes\","
+      "  metadata, locked, \"thumbnailId\", \"createdAt\", \"updatedAt\")"
+      " VALUES ($1, 'ring', $2::bigint, $3::bigint, $4, 0, '[]'::json,"
+      "         '{\"source\":\"onvif-recorder\"}'::json, false, $5, $6, $7)",
+      7, params);
+  }
+
   void insert_smart_detect_object_area(
       const std::string& id,
       const std::string& sdo_id,
@@ -2007,6 +2038,142 @@ void DetectionRecorder::set_ubv_dir(const std::string& dir) {
     ubv::match_parent_ownership(dir, /*is_dir=*/true);
 }
 
+void DetectionRecorder::store_local_thumbnail_locked(
+    const std::string& camera_ip, const std::string& cam_mac,
+    const std::string& ubv_dir, const std::string& thumb_id,
+    const std::string& event_id, uint64_t ts_ms, const std::string& now_str,
+    const std::vector<unsigned char>& snapshot) {
+  if (!ubv_dir.empty()) {
+    std::string ubv_path;
+    if (!cam_mac.empty()) {
+      // Native Protect path: {base}/YYYY/MM/DD/{MAC}_0_thumbnails_{ts}.ubv
+      // The day is the local date, matching Protect's recorder.
+      std::time_t sec = static_cast<std::time_t>(ts_ms / 1000);
+      std::tm tm{};
+      localtime_r(&sec, &tm);
+      char date_buf[16];
+      std::strftime(date_buf, sizeof(date_buf), "%Y/%m/%d", &tm);
+      std::string date_str(date_buf);
+      auto& cached = ubv_path_cache_[cam_mac];
+      if (cached.first != date_str) {
+        cached.first = date_str;
+        cached.second = ubv::protect_path(ubv_dir, cam_mac, ts_ms);
+      }
+      ubv_path = cached.second;
+    } else {
+      // Legacy fallback: flat directory with IP-based naming.
+      ubv_path = ubv_dir + "/" + camera_ip + "_thumbnails.ubv";
+    }
+    auto s = ubv::append(ubv_path, {ts_ms, snapshot});
+    if (!s.ok()) {
+      LOG(WARNING) << "[ubv] append failed (non-fatal): " << s.message();
+    }
+  }
+  db_->write_thumbnail(thumb_id, event_id, camera_ip, ts_ms, now_str, snapshot);
+}
+
+void DetectionRecorder::set_ring_cameras(
+    const std::vector<std::string>& camera_keys) {
+  absl::MutexLock lk(&mu_);
+  ring_cameras_.clear();
+  for (const auto& k : camera_keys) {
+    if (!k.empty()) ring_cameras_[k] = true;
+  }
+}
+
+void DetectionRecorder::set_ring_alarm_notifier(AlarmNotifier* notifier) {
+  absl::MutexLock lk(&mu_);
+  ring_alarm_notifier_ = notifier;
+}
+
+void DetectionRecorder::set_ring_event_span(uint32_t pre_ms, uint32_t post_ms) {
+  absl::MutexLock lk(&mu_);
+  ring_pre_ms_ = pre_ms;
+  ring_post_ms_ = post_ms;
+}
+
+bool DetectionRecorder::is_ring_camera_locked(
+    const std::string& camera_ip) const {
+  return find_camera_setting(ring_cameras_, camera_ip) != ring_cameras_.end();
+}
+
+void DetectionRecorder::record_ring(const OnvifEvent& ev) {
+  std::string snap_url, snap_user, snap_pass, cam_mac, ubv_dir;
+  bool snap_insecure_tls = false;
+  MsrClient* msr = nullptr;
+  AlarmNotifier* notifier = nullptr;
+  uint64_t pre_ms = 0, post_ms = 0;
+  const uint64_t now = util::now_ms();
+  {
+    absl::MutexLock lk(&mu_);
+    // A doorbell may repeat the press notification, and people press more
+    // than once; one ring per kRingDebounceMs is plenty for a notification.
+    uint64_t& last = last_ring_ms_[ev.camera_ip];
+    if (last != 0 && now - last < kRingDebounceMs) {
+      LOG(INFO) << '[' << ev.camera_ip << "] doorbell ring within "
+                << kRingDebounceMs / 1000 << " s of the last one; ignored";
+      return;
+    }
+    last = now;
+    auto it = snapshot_info_.find(ev.camera_ip);
+    if (it != snapshot_info_.end()) {
+      snap_url  = it->second.url;
+      snap_user = it->second.user;
+      snap_pass = it->second.password;
+    }
+    snap_insecure_tls =
+        find_camera_setting(camera_snapshot_insecure_tls_, ev.camera_ip) !=
+        camera_snapshot_insecure_tls_.end();
+    auto mit = camera_macs_.find(ev.camera_ip);
+    if (mit != camera_macs_.end()) cam_mac = mit->second;
+    ubv_dir  = ubv_dir_;
+    msr      = msr_client_;
+    notifier = ring_alarm_notifier_ ? ring_alarm_notifier_ : alarm_notifier_;
+    pre_ms   = ring_pre_ms_;
+    post_ms  = ring_post_ms_;
+  }
+
+  const uint64_t start_ms = now > pre_ms ? now - pre_ms : now;
+  const uint64_t end_ms   = now + post_ms;
+  const std::string event_id = util::generate_uuid();
+  const std::string now_str  = util::utc_now_iso8601();
+
+  std::vector<unsigned char> snapshot;
+  if (!snap_url.empty()) {
+    snapshot = fetch_snapshot(snap_url, snap_user, snap_pass,
+                              snap_insecure_tls);
+    if (!snapshot.empty() && !looks_like_jpeg(snapshot)) snapshot.clear();
+  }
+  if (snapshot.empty()) {
+    log_first_per_camera(ev.camera_ip, "ring_snapshot_failed",
+        "doorbell ring snapshot unavailable; the ring is recorded without "
+        "a thumbnail");
+  }
+
+  std::string thumb_id;
+  if (msr && !snapshot.empty() && !cam_mac.empty()) {
+    thumb_id = msr->StoreSnapshot(cam_mac, snapshot.data(), snapshot.size());
+  }
+  const bool stored_by_msr = !thumb_id.empty();
+  if (thumb_id.empty()) thumb_id = db_->make_thumbnail_id(ev.camera_ip, start_ms);
+
+  {
+    absl::MutexLock lk(&mu_);
+    db_->insert_ring_event(event_id, start_ms, end_ms, ev.camera_ip, thumb_id,
+                           now_str);
+    if (!snapshot.empty() && !stored_by_msr) {
+      store_local_thumbnail_locked(ev.camera_ip, cam_mac, ubv_dir, thumb_id,
+                                   event_id, start_ms, now_str, snapshot);
+    }
+  }
+  LOG(INFO) << '[' << ev.camera_ip << "] doorbell ring recorded (event "
+            << event_id << ")";
+
+  if (notifier && !cam_mac.empty()) {
+    notifier->notify("ring", cam_mac, event_id, start_ms);
+  }
+}
+
 void DetectionRecorder::on_event(const OnvifEvent& ev) {
   stats_events_.fetch_add(1);
   maybe_emit_hourly_stats();
@@ -2041,6 +2208,24 @@ void DetectionRecorder::on_event(const OnvifEvent& ev) {
     auto it = find_camera_setting(camera_object_types_, ev.camera_ip);
     if (it != camera_object_types_.end())
       cam_override_type = it->second;
+  }
+
+  // Doorbell button on a --ring_cameras camera: a Protect ring event, not
+  // a person.  Only the press (State true) matters; the release is ignored.
+  if (ev.topic == kVisitorTopic) {
+    bool ring = false;
+    {
+      absl::MutexLock lk(&mu_);
+      ring = is_ring_camera_locked(ev.camera_ip);
+    }
+    if (ring) {
+      auto st = ev.data.find("State");
+      if (ev.property_op != "Initialized" && st != ev.data.end() &&
+          st->second == "true") {
+        record_ring(ev);
+      }
+      return;
+    }
   }
 
   auto det = classify(ev, default_obj_type);
@@ -2806,35 +2991,8 @@ void DetectionRecorder::on_event(const OnvifEvent& ev) {
       // Skipped when MSR has already stored the snapshot natively — MSR owns
       // both the UBV file and MSP TCP lookup path in that case.
       if (!snapshot.empty() && !stored_by_msr) {
-        if (!ubv_dir.empty()) {
-          std::string ubv_path;
-          if (!cam_mac.empty()) {
-            // Native Protect path: {base}/YYYY/MM/DD/{MAC}_0_thumbnails_{ts}.ubv
-            // The day is the local date, matching Protect's recorder.
-            std::time_t sec = static_cast<std::time_t>(ts_ms / 1000);
-            std::tm tm{};
-            localtime_r(&sec, &tm);
-            char date_buf[16];
-            std::strftime(date_buf, sizeof(date_buf), "%Y/%m/%d", &tm);
-            std::string date_str(date_buf);
-            // mu_ is already held by the outer lock_guard (line ~1194).
-            auto& cached = ubv_path_cache_[cam_mac];
-            if (cached.first != date_str) {
-              cached.first = date_str;
-              cached.second = ubv::protect_path(ubv_dir, cam_mac, ts_ms);
-            }
-            ubv_path = cached.second;
-          } else {
-            // Legacy fallback: flat directory with IP-based naming.
-            ubv_path = ubv_dir + "/" + ev.camera_ip + "_thumbnails.ubv";
-          }
-          auto s = ubv::append(ubv_path, {ts_ms, snapshot});
-          if (!s.ok()) {
-            LOG(WARNING) << "[ubv] append failed (non-fatal): " << s.message();
-          }
-        }
-        db_->write_thumbnail(thumb_id, event_id, ev.camera_ip,
-                             ts_ms, now_str, snapshot);
+        store_local_thumbnail_locked(ev.camera_ip, cam_mac, ubv_dir, thumb_id,
+                                     event_id, ts_ms, now_str, snapshot);
       }
     }  // lock released
 

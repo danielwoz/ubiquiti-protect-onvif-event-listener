@@ -321,6 +321,11 @@ std::string describe_protect_flag_drift(
     const std::string& api_body,
     const std::string& db_smart_detect_types = "");
 
+/// True when the Protect API camera body (GET /api/cameras/<id>) reports
+/// featureFlags.isDoorbell=true.  For --ring_cameras: Protect only loads
+/// the flag the recorder writes when it starts.
+bool protect_reports_doorbell(const std::string& api_body);
+
 /// True if Protect still lists "licensePlate" in a camera's
 /// `smartDetectTypes` while @p db_smart_detect_types (the Postgres value)
 /// no longer does.
